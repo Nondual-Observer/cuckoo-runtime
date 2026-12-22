@@ -1,0 +1,38 @@
+{
+  "engine_commit": "b117772",
+  "platform": "kaggle_2x_tesla_t4",
+  "cuda_toolkit_used": "cuda-12.6-static-cudart",
+  "nvcc_version": "nvcc: NVIDIA (R) Cuda compiler driver\nCopyright (c) 2005-2024 NVIDIA Corporation\nBuilt on Tue_Oct_29_23:50:19_PDT_2024\nCuda compilation tools, release 12.6, V12.6.85\nBuild cuda_12.6.r12.6/compiler.35059454_0",
+  "cuda_sm_arches": [
+    "sm_75",
+    "sm_80",
+    "sm_86",
+    "sm_89",
+    "sm_90"
+  ],
+  "sanitizers_kaggle": {
+    "test_p6b_llm_moe_gate:memcheck": {
+      "sec": 4.31,
+      "summary": "========= ERROR SUMMARY: 0 errors"
+    },
+    "test_p6b_llm_moe_gate:synccheck": {
+      "sec": 2.07,
+      "summary": "========= ERROR SUMMARY: 0 errors"
+    },
+    "test_p6b_llm_moe_gate:racecheck": {
+      "sec": 147.97,
+      "summary": "========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)"
+    }
+  },
+  "cuda_tar": "cuckoo-engine-bin-linux-x86_64-cuda.tar.gz",
+  "cuda_bytes": 18394509,
+  "cuda_sha256": "60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1",
+  "cuda_needed": [
+    "0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]",
+    "0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]"
+  ],
+  "cohere_topk4_smoke": "CUDA126_TOPK4_BATCH_SMOKE_OK",
+  "phase1_sec": 583.44
+}

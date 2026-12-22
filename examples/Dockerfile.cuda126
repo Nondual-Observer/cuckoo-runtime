@@ -1,0 +1,31 @@
+FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV CUCKOO_SDK_DIR=/opt/cuckoo
+ENV CUCKOO_LIB_PATH=/opt/cuckoo/lib/libsph_shared.so
+ENV PYTHONPATH=/opt/cuckoo/python
+ENV PATH="/opt/cuckoo/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    python3-numpy \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Prebuilt Cuckoo Runtime v0.1.0 CUDA 12.6 SDK (sm_75;80;86;89;90 - T4, A100, L4, H100, H200)
+# Static cudart linked: zero nvcc, zero CMake, zero PyTorch required.
+ARG CUCKOO_SDK_URL=https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz
+ARG CUCKOO_SDK_SHA256=60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1
+
+RUN mkdir -p /opt/cuckoo \
+    && curl -fsSL "${CUCKOO_SDK_URL}" -o /tmp/cuckoo-sdk.tar.gz \
+    && echo "${CUCKOO_SDK_SHA256}  /tmp/cuckoo-sdk.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/cuckoo-sdk.tar.gz --strip-components=1 -C /opt/cuckoo \
+    && rm -f /tmp/cuckoo-sdk.tar.gz \
+    && python3 -B -O /opt/cuckoo/python/cuckoo_engine.py --verify-abi-headers /opt/cuckoo/include/sph/sph_format.h \
+    && cuckoo_llm --help >/dev/null \
+    && cuckoo_asr --help >/dev/null
+
+WORKDIR /workspace
+CMD ["bash"]

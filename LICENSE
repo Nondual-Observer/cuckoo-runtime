@@ -1,0 +1,59 @@
+Cuckoo Non-Commercial Research License v1.0
+Copyright (c) 2026 Igor M. Zhuk (Nondual-Observer, ORCID: 0009-0003-1670-8388). All rights reserved.
+
+1. Definitions
+"Licensor" means Igor M. Zhuk (Nondual-Observer), the copyright and patent rights holder.
+"Work" means the Cuckoo Engine (cuckoo-engine / libsph) inference platform, source code, public C11
+and internal C++17 header and implementation files, CPU/CUDA/Metal/Vulkan kernels, binary container
+specifications (SPH Unified, SPH3V30, SPH4CPU, and .sph / .sphcache formats), spherical quantization
+and orthogonal transform codecs, attention indexing and state-management algorithms, compiled
+binaries, conformance suites, documentation, and any associated compressed or modified model weights.
+"Commercial Use" means any use of the Work, directly or indirectly, intended for or directed
+toward commercial advantage or monetary compensation, including without limitation:
+(a) distributing or embedding the Work in commercial or monetized software, games, applications,
+SDKs, or hardware; (b) offering hosted inference, SaaS, API, or cloud services using the Work;
+or (c) internal business or corporate production deployment.
+
+2. Grant of Non-Commercial Research License
+Subject to the terms and conditions of this License, Licensor hereby grants You a revocable,
+non-exclusive, non-transferable, royalty-free copyright license to use, copy, and evaluate
+the Work solely for personal, academic, educational, and non-commercial research purposes,
+provided that all copies or substantial portions of the Work retain this License and all
+copyright and patent notices.
+
+3. Prohibition of Commercial Use
+Commercial Use of the Work (or any derivative work thereof) is strictly prohibited without
+a separate prior written commercial license agreement with Licensor.
+
+4. Patent Reservation - No Commercial Patent Grant
+No patent license is granted for commercial use.
+All patent rights, pending or future patent applications (including without limitation
+RU Appl. Nos. 2026137954 (filed 2026-12-04), 2026137952 (filed 2026-12-04),
+2026138012 (filed 2026-12-06), 2026138010 (filed 2026-12-06),
+2026138007 (filed 2026-12-06), and 2026138397 (filed 2026-12-08)), and inventions embodied in
+or practiced by the Work (including its binary container formats, spherical quantization and
+lattice/vector codebooks, orthogonal transform pipelines, two-contour recurrent and KV loop
+damping, hyperbolic and sparse attention indexing, speculative verification, and hardware SIMD/GPU
+kernels) are expressly reserved by Licensor. Nothing in this License shall be construed as granting,
+by implication, estoppel, exhaustion, or otherwise, any license or right under any patent of
+Licensor for any Commercial Use, or to make, have made, use, sell, offer for sale, host, or import
+the Work commercially. Any limited permission to practice patent claims necessary to run the Work
+applies strictly to non-commercial research evaluation under Section 2 and terminates immediately
+upon any breach of this License or any patent assertion against Licensor.
+
+5. Upstream Model Attribution Notice
+When the Work is used with model weights derived from third-party open-weights models (including
+models originally distributed under the Apache License, Version 2.0), nothing in this License
+revokes or limits the upstream license terms applicable to the unmodified upstream model. Each
+distributed weight package carries its own upstream attribution notice and verbatim upstream license
+copy. Pursuant to Section 4 of the Apache License, Version 2.0 (where applicable), Licensor's
+container format, spherical codecs, inference engine, and modifications are licensed strictly under
+this Cuckoo Non-Commercial Research License v1.0, and no patent license under Licensor's patents or
+patent applications is granted for commercial use.
+
+6. Disclaimer of Warranty and Limitation of Liability
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+AND NON-INFRINGEMENT. IN NO EVENT SHALL LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT
+OF, OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.

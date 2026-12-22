@@ -1,0 +1,18 @@
+NOTICE
+======
+
+Cuckoo Runtime (`cuckoo-runtime` / `libsph_shared`) is a standalone spherical compression
+inference runtime (C11 ABI, Python SDK, and CLI tools) authored by Igor M. Zhuk
+(Nondual-Observer, ORCID: 0009-0003-1670-8388).
+
+When used with `.sph` weight packages derived from third-party open-weights models
+(including models originally distributed under the Apache License, Version 2.0, such as
+Qwen3.5, Cohere Transcribe 2.0, Whisper, or GigaAM):
+
+- Verbatim upstream Apache License, Version 2.0 text: `THIRD_PARTY_LICENSES/APACHE-2.0-UPSTREAM.txt`.
+- Unmodified upstream components remain subject to their original upstream license terms;
+  nothing in `LICENSE` revokes or limits upstream grants applicable to unmodified upstream weights.
+- Licensor's runtime binaries, public C11 ABI headers, Python wrapper, `.sph` container formats,
+  spherical quantization codecs, attention indexers, and loop-control methods are licensed strictly
+  under the Cuckoo Non-Commercial Research License v1.0 (`LICENSE`).
+  No patent license is granted for commercial use.
