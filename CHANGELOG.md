@@ -3,6 +3,15 @@
 All notable releases of the public **Cuckoo Runtime** binary SDK are documented here.
 This project follows Semantic Versioning starting from `v0.1.0` (Public Beta).
 
+## v0.1.1 (2026-12-22, Public Beta — Zenodo Archival Release)
+
+Archival metadata release enabling automated Zenodo Concept + Version DOI minting for `Nondual-Observer/cuckoo-runtime`, carrying forward the exact certified `b117772` three-platform binary SDK archives from `v0.1.0`.
+
+### Changes
+- Added `.zenodo.json` with canonical authorship (`Igor M. Zhuk`, ORCID `0009-0003-1670-8388`), related publication DOIs, and explicit `Cuckoo Non-Commercial Research License v1.0` / patent reservation metadata.
+- Updated `CITATION.cff` to `v0.1.1` and refreshed `SHA256SUMS.txt` (`verification/verify_repo_integrity.py` PASS, 0 private sources).
+- Preserved byte-identical certified `b117772` binary archives (`linux-x86_64-cuda`, `macos-arm64-metal`, `linux-x86_64-cpu`) and frozen C11 ABI `v1.5`.
+
 ## v0.1.0 (2026-12-22, Public Beta)
 
 First public closed-binary SDK preview (internal engine snapshot `b117772`, frozen C11 ABI `v1.5`, 200 exported symbols).

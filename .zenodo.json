@@ -1,0 +1,44 @@
+{
+  "title": "Cuckoo Runtime: Native C11/CUDA/Metal/CPU Inference Runtime for Spherical-Compressed ASR and Reasoning LLM Models (.sph)",
+  "upload_type": "software",
+  "description": "Closed-binary public SDK for Cuckoo Runtime (libsph_shared, cuckoo_asr, cuckoo_llm, cuckoo_bench, frozen C11 ABI v1.5 with 200 exported symbols, and zero-PyTorch Python wrapper) supporting data-free 4-bit spherical-compressed (.sph) speech recognition (Cohere Transcribe 2.0 2.15B & Nano 456M, Whisper Large v3, GigaAM-v4) and hybrid reasoning LLMs (Qwen3.5-4B & Qwen3.5-9B) across Linux CUDA 12.6 (sm_75-sm_90), macOS Apple Silicon Metal, and Linux x86_64 CPU (AVX-512/AVX2). Released under Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use.",
+  "creators": [
+    {
+      "name": "Zhuk, Igor M.",
+      "orcid": "0009-0003-1670-8388"
+    }
+  ],
+  "keywords": [
+    "Cuckoo Runtime",
+    "inference engine",
+    "spherical quantization",
+    "data-free 4-bit quantization",
+    "speech recognition",
+    "ASR",
+    "Cohere Transcribe",
+    "Whisper",
+    "GigaAM",
+    "Qwen3.5",
+    "CUDA",
+    "Apple Metal",
+    "C11 ABI"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.5281/zenodo.24959653",
+      "relation": "isSupplementTo",
+      "resource_type": "publication-preprint"
+    },
+    {
+      "identifier": "10.5281/zenodo.24959721",
+      "relation": "isSupplementTo",
+      "resource_type": "publication-preprint"
+    },
+    {
+      "identifier": "10.5281/zenodo.23481643",
+      "relation": "references",
+      "resource_type": "publication-book"
+    }
+  ],
+  "notes": "License: Cuckoo Non-Commercial Research License v1.0 (LICENSE). No patent license is granted for commercial use. Pending RU FIPS patent applications: 2026137954, 2026137952, 2026138012, 2026138010, 2026138007, 2026138397."
+}
