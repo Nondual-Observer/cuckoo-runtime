@@ -1,10 +1,11 @@
 # Cuckoo Runtime
 
-[![Release](https://img.shields.io/badge/Release-v0.1.0%20Public%20Beta-blue.svg)](https://github.com/Nondual-Observer/cuckoo-runtime/releases/tag/v0.1.0) [![C11 ABI](https://img.shields.io/badge/C11%20ABI-v1.5%20(200%20symbols)-brightgreen.svg)](include/sph/sph_runtime.h) [![Platforms](https://img.shields.io/badge/Platforms-CUDA%2012.6%20%7C%20Apple%20Metal%20%7C%20Linux%20CPU-informational.svg)](#release-downloads-v010-public-beta) [![License](https://img.shields.io/badge/License-Non--Commercial%20Research%20v1.0-orange.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/Release-v0.1.1%20Public%20Beta-blue.svg)](https://github.com/Nondual-Observer/cuckoo-runtime/releases/tag/v0.1.1) [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25509811.svg)](https://doi.org/10.5281/zenodo.25509811) [![C11 ABI](https://img.shields.io/badge/C11%20ABI-v1.5%20(200%20symbols)-brightgreen.svg)](include/sph/sph_runtime.h) [![Platforms](https://img.shields.io/badge/Platforms-CUDA%2012.6%20%7C%20Apple%20Metal%20%7C%20Linux%20CPU-informational.svg)](#release-downloads-v011-public-beta) [![License](https://img.shields.io/badge/License-Non--Commercial%20Research%20v1.0-orange.svg)](LICENSE)
 
 **[Russian README](README_RU.md)** · **[Changelog](CHANGELOG.md)** · **[C11 Headers](include/sph/sph_runtime.h)** · **[Python SDK](python/cuckoo_engine.py)** · **[Examples](examples/)** · **[Benchmarks](benchmarks/)** · **[License](LICENSE)**
 
 > **Author:** Igor M. Zhuk ([ORCID 0009-0003-1670-8388](https://orcid.org/0009-0003-1670-8388))  
+> **Software Archive (Zenodo):** [Concept DOI: 10.5281/zenodo.25509811](https://doi.org/10.5281/zenodo.25509811) · [v0.1.1 DOI: 10.5281/zenodo.25532210](https://doi.org/10.5281/zenodo.25532210)  
 > **Companion Weights (Hugging Face):** [Cohere Transcribe 2.0 (2.15B)](https://huggingface.co/Nondual-Observer/Cohere-Transcribe-2.0-DOT-Cuckoo) · [Cohere Transcribe 2.0 Nano (456M)](https://huggingface.co/Nondual-Observer/Cohere-Transcribe-2.0-Nano-DOT-Cuckoo) · [Whisper Large v3](https://huggingface.co/Nondual-Observer/Whisper-Large-v3-DOT-Cuckoo) · [Qwen3.5-9B](https://huggingface.co/Nondual-Observer/Qwen3.5-9B-DOT-Cuckoo) · [Qwen3.8-27B](https://huggingface.co/Nondual-Observer/Qwen3.8-27B-DOT-Cuckoo-v2)  
 > **Research Preprints (Zenodo):** [Weight & KV Compression: 10.5281/zenodo.24959653](https://doi.org/10.5281/zenodo.24959653) · [CAT(0) Index & Prefill: 10.5281/zenodo.24959721](https://doi.org/10.5281/zenodo.24959721)  
 > **Theory (DOT):** [Part I: 2612.00140v1](https://hexagonmath.org/2612.00140v1) · [Part II: 2612.00141v1](https://hexagonmath.org/2612.00141v1) · [DOI: 10.5281/zenodo.23481643](https://doi.org/10.5281/zenodo.23481643)  
@@ -34,15 +35,15 @@
 
 *All ASR `.sph` containers embed their tokenizer and model metadata in a single file. Qwen3.5 LLM `.sph` containers pair with the standard Hugging Face `tokenizer.json`.*
 
-## Release Downloads (`v0.1.0` Public Beta)
+## Release Downloads (v0.1.1 Public Beta)
 
-Prebuilt archives are attached to [GitHub Release `v0.1.0`](https://github.com/Nondual-Observer/cuckoo-runtime/releases/tag/v0.1.0) (built from certified engine snapshot `b117772`, frozen C11 ABI `v1.5`). No compiled binaries are committed to git history.
+Prebuilt archives are attached to [GitHub Release v0.1.1](https://github.com/Nondual-Observer/cuckoo-runtime/releases/tag/v0.1.1) (archived on Zenodo as [10.5281/zenodo.25532210](https://doi.org/10.5281/zenodo.25532210), built from certified engine snapshot `b117772`, frozen C11 ABI v1.5). No compiled binaries are committed to git history.
 
 | Archive | Platform and Target | Exact Size | SHA-256 |
 | :--- | :--- | ---: | :--- |
-| [cuckoo-engine-bin-linux-x86_64-cuda.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz) | Linux x86_64, CUDA 12.6 (sm_75, sm_80, sm_86, sm_89, sm_90: T4, A100, RTX 30/40, L4, H100, H200) | 18.39 MB (18,394,509 B) | `60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1` |
-| [cuckoo-engine-bin-macos-arm64-metal.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-macos-arm64-metal.tar.gz) | macOS arm64, Apple Silicon Metal (M1 to M4) and NEON CPU | 1.37 MB (1,372,369 B) | `78a7e72b8d37ddac41078cfe3a314a00eec023cc141a7704e8ea644afe332558` |
-| [cuckoo-engine-bin-linux-x86_64-cpu.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-linux-x86_64-cpu.tar.gz) | Linux x86_64 CPU (AVX-512 VNNI, AVX2, scalar fallback) | 1.35 MB (1,350,162 B) | `2000924d120a38738a20602e871e93fa3cb6c035db985e88f5169578b28c722f` |
+| [cuckoo-engine-bin-linux-x86_64-cuda.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.1/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz) | Linux x86_64, CUDA 12.6 (sm_75, sm_80, sm_86, sm_89, sm_90: T4, A100, RTX 30/40, L4, H100, H200) | 18.39 MB (18,394,509 B) | `60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1` |
+| [cuckoo-engine-bin-macos-arm64-metal.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.1/cuckoo-engine-bin-macos-arm64-metal.tar.gz) | macOS arm64, Apple Silicon Metal (M1 to M4) and NEON CPU | 1.37 MB (1,372,369 B) | `78a7e72b8d37ddac41078cfe3a314a00eec023cc141a7704e8ea644afe332558` |
+| [cuckoo-engine-bin-linux-x86_64-cpu.tar.gz](https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.1/cuckoo-engine-bin-linux-x86_64-cpu.tar.gz) | Linux x86_64 CPU (AVX-512 VNNI, AVX2, scalar fallback) | 1.35 MB (1,350,162 B) | `2000924d120a38738a20602e871e93fa3cb6c035db985e88f5169578b28c722f` |
 
 Each release archive unpacks into a self-contained SDK prefix:
 
@@ -62,7 +63,7 @@ cuckoo_sdk/
 
 ```bash
 # Example: Linux x86_64 CUDA 12.6 (replace filename for macOS Metal or Linux CPU)
-curl -fsSL -O https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz
+curl -fsSL -O https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.1/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz
 echo "60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1  cuckoo-engine-bin-linux-x86_64-cuda.tar.gz" | sha256sum -c -
 
 mkdir -p ./cuckoo_sdk
@@ -191,9 +192,11 @@ docker build -f examples/Dockerfile.cuda126 -t cuckoo-runtime:v0.1.0 .
 @software{zhuk2026cuckooruntime,
   author       = {Zhuk, Igor M.},
   title        = {Cuckoo Runtime: Native C11/CUDA/Metal/CPU Inference Runtime for Spherical-Compressed ASR and Reasoning Models},
-  version      = {0.1.0},
+  version      = {0.1.1},
   year         = {2026},
-  url          = {https://github.com/Nondual-Observer/cuckoo-runtime}
+  publisher    = {Zenodo},
+  doi          = {10.5281/zenodo.25532210},
+  url          = {https://doi.org/10.5281/zenodo.25509811}
 }
 ```
 
