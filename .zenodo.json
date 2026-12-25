@@ -2,7 +2,7 @@
   "title": "Cuckoo Runtime: Native C11/CUDA/Metal/CPU Inference Runtime for Spherical-Compressed ASR and Reasoning LLM Models (.sph)",
   "upload_type": "software",
   "license": "other-nc",
-  "description": "Closed-binary public SDK for Cuckoo Runtime (libsph_shared, cuckoo_asr, cuckoo_llm, cuckoo_bench, frozen C11 ABI v1.5 with 200 exported symbols, and zero-PyTorch Python wrapper) supporting data-free 4-bit spherical-compressed (.sph) speech recognition (Cohere Transcribe 2.0 2.15B & Nano 456M, Whisper Large v3, GigaAM-v4) and hybrid reasoning LLMs (Qwen3.5-4B & Qwen3.5-9B) across Linux CUDA 12.6 (sm_75-sm_90), macOS Apple Silicon Metal, and Linux x86_64 CPU (AVX-512/AVX2). Released under Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use.",
+  "description": "Closed-binary public SDK for Cuckoo Runtime v0.2.0 (libsph_shared, cuckoo_asr, cuckoo_llm, cuckoo_bench, zero-framework OpenAI-compatible HTTP server serve_cuckoo.py with tool calling & 262K 4-bit spherical KV cache, continuous-batching GPU pool, frozen C11 ABI v1.6 with 210 exported symbols, and zero-PyTorch Python wrapper) supporting data-free 4-bit spherical-compressed (.sph) speech recognition (Cohere Transcribe 2.0 2.15B & Nano 456M with 10-ms alignment, Whisper Large v3, GigaAM-v4) and hybrid reasoning LLMs (Qwen3.5-4B & Qwen3.5-9B) across Linux CUDA 13.0 (sm_75-sm_90), macOS Apple Silicon Metal, and Linux x86_64 CPU (AVX-512/AVX2). Released under Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use.",
   "creators": [
     {
       "name": "Zhuk, Igor M.",
@@ -20,6 +20,8 @@
     "Whisper",
     "GigaAM",
     "Qwen3.5",
+    "OpenAI server",
+    "tool calling",
     "CUDA",
     "Apple Metal",
     "C11 ABI"

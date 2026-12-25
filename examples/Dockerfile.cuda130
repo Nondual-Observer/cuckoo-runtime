@@ -1,4 +1,4 @@
-FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
+FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV CUCKOO_SDK_DIR=/opt/cuckoo
@@ -13,10 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Prebuilt Cuckoo Runtime v0.1.0 CUDA 12.6 SDK (sm_75;80;86;89;90 - T4, A100, L4, H100, H200)
-# Static cudart linked: zero nvcc, zero CMake, zero PyTorch required.
-ARG CUCKOO_SDK_URL=https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.1.0/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz
-ARG CUCKOO_SDK_SHA256=60e749d98e40d4e92323285586f89a0823211655cdfc4cdbb1ab53be9bbc0fc1
+# Prebuilt Cuckoo Runtime v0.2.0 CUDA 13.0 static SDK (sm_75;80;86;89;90 - T4, A100, L4, H100, H200)
+# Static CUDA 13.0 runtime linked: only the host NVIDIA driver is required (zero nvcc, zero CMake, zero PyTorch).
+ARG CUCKOO_SDK_URL=https://github.com/Nondual-Observer/cuckoo-runtime/releases/download/v0.2.0/cuckoo-engine-bin-linux-x86_64-cuda.tar.gz
+ARG CUCKOO_SDK_SHA256=eccbecb4ff6ff6548b0d71b520a37685b1f129a9adb75b4091cd9a2125bb72f1
 
 RUN mkdir -p /opt/cuckoo \
     && curl -fsSL "${CUCKOO_SDK_URL}" -o /tmp/cuckoo-sdk.tar.gz \

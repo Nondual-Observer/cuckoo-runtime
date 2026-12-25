@@ -1,0 +1,96 @@
+{
+  "base_url": "http://127.0.0.1:18080",
+  "memory_passport": {
+    "model_path": "qwen35-9b-cuckoo-v4-sgne-s4.sph",
+    "arch": "qwen35_hybrid",
+    "backend": "cuda",
+    "max_seq": 262144,
+    "residency_tier": 2,
+    "gpu_layers": 32,
+    "total_layers": 32,
+    "unified_memory": false,
+    "host_embed": true,
+    "mtp_active": false,
+    "sphota_active": true,
+    "prefix_checkpoint_enabled": true,
+    "kv_codec_requested": "turbo",
+    "kv_k_codec": "split_q4_rope",
+    "kv_v_codec": "q4_nope",
+    "kv_rope_codec": "fp16",
+    "file_size_bytes": 6967843200,
+    "file_size_gb": 6.968,
+    "vram_weights_bytes": 5922224704,
+    "vram_state_bytes": 3277074432,
+    "vram_scratch_bytes": 31442404,
+    "spec_vram_bytes": 2578432,
+    "checkpoint_vram_bytes": 54263808,
+    "kv_bytes_allocated": 3139698688,
+    "kv_bytes_compressed": 3087007744,
+    "kv_bytes_fp16_reference": 8589934592,
+    "kv_bytes_fp32_baseline": 17179869184,
+    "kv_compression_ratio_vs_fp16": 2.783,
+    "weights_vram_gb": 5.922,
+    "state_vram_gb": 3.277,
+    "kv_cache_gb": 3.087,
+    "fp16_kv_reference_gb": 8.59,
+    "kv_savings_vs_fp16_gb": 5.503,
+    "scratch_vram_gb": 0.031,
+    "spec_vram_gb": 0.003,
+    "checkpoint_vram_gb": 0.054,
+    "measured_vram_gb": 9.288,
+    "runtime_overhead_gb": 0.25,
+    "min_vram_gb": 9.54,
+    "min_unified_gb": 10.6,
+    "vram_total_device_gb": 15.64,
+    "slot_breakdown_gb": {
+      "deltanet_conv": 0.0024,
+      "deltanet_s": 0.0503,
+      "gqa_k": 1.9462,
+      "gqa_v": 1.1409
+    }
+  },
+  "points": [
+    {
+      "target_tokens": 260000,
+      "expected_code": "CUCKOO-7100-OMEGA",
+      "expected_path": "/srv/node_400/audit_260000.conf",
+      "prompt_tokens": 258575,
+      "cached_tokens": 0,
+      "completion_tokens": 64,
+      "ttft_s": 2068.381,
+      "total_s": 2068.481,
+      "prefill_tok_s": 125.0,
+      "decode_tok_s": null,
+      "finish_reason": "tool_calls",
+      "tool_called": true,
+      "parsed_args": {
+        "code": "CUCKOO-7100-OMEGA",
+        "path": "/srv/node_400/audit_260000.conf"
+      },
+      "pass": true,
+      "telemetry_before": {
+        "server_rss_gb": 9.336,
+        "gpu_name": "Tesla T4",
+        "vram_used_mib": 9141,
+        "vram_total_mib": 15360,
+        "gpu_util_pct": 0
+      },
+      "telemetry_after": {
+        "server_rss_gb": 9.375,
+        "gpu_name": "Tesla T4",
+        "vram_used_mib": 9141,
+        "vram_total_mib": 15360,
+        "gpu_util_pct": 98
+      },
+      "turn2_prefix_cache": {
+        "prompt_tokens": 258697,
+        "cached_tokens": 258574,
+        "ttft_s": 2.198,
+        "decode_tok_s": 8.24,
+        "finish_reason": "stop",
+        "content_head": "I have reported the finding."
+      }
+    }
+  ],
+  "all_passed": true
+}

@@ -6,16 +6,12 @@ authors:
   - family-names: "Zhuk"
     given-names: "Igor M."
     orcid: "https://orcid.org/0009-0003-1670-8388"
-version: "0.1.1"
-doi: "10.5281/zenodo.25532210"
+version: "0.2.0"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.25509811"
     description: "Zenodo Concept DOI (always resolves to latest version)"
-  - type: doi
-    value: "10.5281/zenodo.25532210"
-    description: "Zenodo Version DOI for v0.1.1"
-date-released: "2026-12-22"
+date-released: "2026-12-25"
 repository-code: "https://github.com/Nondual-Observer/cuckoo-runtime"
 license-url: "https://github.com/Nondual-Observer/cuckoo-runtime/blob/main/LICENSE"
 keywords:
@@ -31,6 +27,10 @@ keywords:
   - "CUDA"
   - "Apple Metal"
   - "C11 ABI"
+  - "OpenAI-compatible server"
+  - "continuous batching"
+  - "tool calling"
+  - "262K context"
 references:
   - type: article
     title: "Non-Dyadic Involutory Hadamard Transforms, Spherical Codebook Quantization, and Zero-Unpack Co-Design for Data-Free 4-Bit Compression of Hybrid Reasoning Models"

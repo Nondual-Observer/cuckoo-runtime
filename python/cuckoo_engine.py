@@ -197,6 +197,25 @@ SPH_V12C_KV_CODEC_Q8_SYM = 2
 SPH_V12C_KV_CODEC_SPLIT_Q4_ROPE = 3
 SPH_V12C_KV_CODEC_Q4_NOPE = 4
 
+SPH_V12C_SPARSE_NONE = 0
+SPH_V12C_SPARSE_QSA = 1
+SPH_V12C_SPARSE_CAT0_CONE = 2
+SPH_V12C_SPARSE_CAT0_POLE_H = 3
+SPH_V12C_SPARSE_MODE_PINNED = 0
+SPH_V12C_SPARSE_MODE_STRICT_HF_QSA = 1
+
+SPH_V15_SESS_OPT_NONE = 0
+SPH_V15_SESS_OPT_PREFIX_CHECKPOINT = 1 << 0
+SPH_V15_SESS_OPT_VALID_MASK = SPH_V15_SESS_OPT_PREFIX_CHECKPOINT
+
+_KV_CODEC_ID_NAMES: Dict[int, str] = {
+    SPH_V12C_KV_CODEC_FP32: "fp32",
+    SPH_V12C_KV_CODEC_FP16: "fp16",
+    SPH_V12C_KV_CODEC_Q8_SYM: "q8_sym",
+    SPH_V12C_KV_CODEC_SPLIT_Q4_ROPE: "split_q4_rope",
+    SPH_V12C_KV_CODEC_Q4_NOPE: "q4_nope",
+}
+
 SPH_ASR_FAMILY_NONE = 0
 SPH_ASR_FAMILY_COHERE_NANO = 1
 SPH_ASR_FAMILY_WHISPER = 2
@@ -236,6 +255,8 @@ _ABI_EXTRA_CONSTANTS: Dict[str, Dict[str, int]] = {
         "SPH_V14_ASR_OPT_CPU_FAST_Q8": SPH_V14_ASR_OPT_CPU_FAST_Q8,
         "SPH_V14_ASR_OPT_WHISPER_PI0_FULL": SPH_V14_ASR_OPT_WHISPER_PI0_FULL,
         "SPH_V14_ASR_OPT_TURBO_FP16": SPH_V14_ASR_OPT_TURBO_FP16,
+        "SPH_V15_SESS_OPT_NONE": SPH_V15_SESS_OPT_NONE,
+        "SPH_V15_SESS_OPT_PREFIX_CHECKPOINT": SPH_V15_SESS_OPT_PREFIX_CHECKPOINT,
     },
     "sph_gpu.h": {
         "SPH_GPU_BACKEND_MASK_NONE": SPH_GPU_BACKEND_MASK_NONE,
@@ -345,6 +366,21 @@ class SphExecutionPassport(ctypes.Structure):
         ("generation_source_sha256", ctypes.c_uint8 * 32),
         ("processor_source", ctypes.c_char * 64),
         ("processor_source_sha256", ctypes.c_uint8 * 32),
+    ]
+
+
+class SphStateSlotInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("version", ctypes.c_uint32),
+        ("layer_idx", ctypes.c_uint32),
+        ("codec_id", ctypes.c_uint32),
+        ("capacity_tokens", ctypes.c_uint32),
+        ("used_tokens", ctypes.c_uint32),
+        ("allocated_bytes", ctypes.c_uint64),
+        ("kind", ctypes.c_char * 32),
+        ("slot_name", ctypes.c_char * 32),
+        ("pos_mode", ctypes.c_char * 16),
     ]
 
 
@@ -546,6 +582,77 @@ class SphSessionConfigV12c(ctypes.Structure):
     ]
 
 
+class SphExecutedPolicyV12c(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("version", ctypes.c_uint32),
+        ("effective_kv_k_codec", ctypes.c_uint32),
+        ("effective_kv_v_codec", ctypes.c_uint32),
+        ("effective_kv_rope_codec", ctypes.c_uint32),
+        ("effective_kv_rope_layout", ctypes.c_uint32),
+        ("kv_fwht64_active", ctypes.c_uint32),
+        ("vr_calib_locked", ctypes.c_uint32),
+        ("vr_raw", ctypes.c_float),
+        ("vr_corrected", ctypes.c_float),
+        ("attn_scale_mul", ctypes.c_float),
+        ("sparse_kind", ctypes.c_uint32),
+        ("sparse_mode", ctypes.c_uint32),
+        ("sparse_group_size", ctypes.c_uint32),
+        ("sparse_sink_tokens", ctypes.c_uint32),
+        ("sparse_local_tokens", ctypes.c_uint32),
+        ("sparse_topk_tokens", ctypes.c_uint32),
+        ("sparse_active_on_prefill", ctypes.c_uint32),
+        ("sparse_active_on_decode", ctypes.c_uint32),
+        ("prefill_qpool4_active", ctypes.c_uint32),
+        ("last_t_in_S", ctypes.c_uint32),
+        ("last_local_window_complete", ctypes.c_uint32),
+        ("last_coverage_ratio", ctypes.c_float),
+        ("last_sink_fraction", ctypes.c_float),
+        ("last_middle_fraction", ctypes.c_float),
+        ("last_local_fraction", ctypes.c_float),
+        ("last_discarded_mass", ctypes.c_float),
+        ("cat0_pole_blocks_ready", ctypes.c_uint32),
+        ("prefill_chunk_cap", ctypes.c_uint32),
+        ("prefill_mode", ctypes.c_uint32),
+        ("m103_active", ctypes.c_uint32),
+        ("protofold_active", ctypes.c_uint32),
+        ("m103_pruned_tokens", ctypes.c_uint64),
+        ("protofold_folded_tokens", ctypes.c_uint64),
+        ("protofold_total_mlp_tokens", ctypes.c_uint64),
+        ("kv_bytes_compressed", ctypes.c_uint64),
+        ("kv_bytes_fp32_baseline", ctypes.c_uint64),
+        ("sparse_index_bytes", ctypes.c_uint64),
+        ("protofold_scratch_bytes", ctypes.c_uint64),
+    ]
+
+
+class SphSessionConfigV15(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("version", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("max_batch", ctypes.c_uint32),
+        ("max_input_len", ctypes.c_uint32),
+        ("reserved0", ctypes.c_uint32),
+        ("reserved1", ctypes.c_uint64),
+        ("reserved2", ctypes.c_uint64),
+        ("reserved3", ctypes.c_uint64),
+    ]
+
+
+class SphPrefixCheckpointInfoV15(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("version", ctypes.c_uint32),
+        ("checkpoint_enabled", ctypes.c_uint32),
+        ("checkpoint_valid", ctypes.c_uint32),
+        ("checkpoint_pos", ctypes.c_uint32),
+        ("current_seq_pos", ctypes.c_uint32),
+        ("checkpoint_host_bytes", ctypes.c_uint64),
+        ("checkpoint_vram_bytes", ctypes.c_uint64),
+    ]
+
+
 class SphMoeStreamOptionsV13(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -684,6 +791,7 @@ def _verify_abi_struct_sizes() -> None:
     expected = [
         ("SphError", ctypes.sizeof(SphError), 32),
         ("SphExecutionPassport", ctypes.sizeof(SphExecutionPassport), 336),
+        ("SphStateSlotInfo", ctypes.sizeof(SphStateSlotInfo), 112),
         ("SphExecutedPolicy", ctypes.sizeof(SphExecutedPolicy), 336),
         ("SphLoopGuardStepResult", ctypes.sizeof(SphLoopGuardStepResult), 48),
         ("SphGpuSessionOptionsV12", ctypes.sizeof(SphGpuSessionOptionsV12), 40),
@@ -692,6 +800,9 @@ def _verify_abi_struct_sizes() -> None:
         ("SphSpecStepResultV12b", ctypes.sizeof(SphSpecStepResultV12b), 72),
         ("SphSpecStatsV12b", ctypes.sizeof(SphSpecStatsV12b), 112),
         ("SphSessionConfigV12c", ctypes.sizeof(SphSessionConfigV12c), 104),
+        ("SphExecutedPolicyV12c", ctypes.sizeof(SphExecutedPolicyV12c), 184),
+        ("SphSessionConfigV15", ctypes.sizeof(SphSessionConfigV15), 48),
+        ("SphPrefixCheckpointInfoV15", ctypes.sizeof(SphPrefixCheckpointInfoV15), 40),
         ("SphMoeStreamOptionsV13", ctypes.sizeof(SphMoeStreamOptionsV13), 64),
         ("SphAsrModelInfoV14", ctypes.sizeof(SphAsrModelInfoV14), 96),
         ("SphAsrDecodeOptionsV14", ctypes.sizeof(SphAsrDecodeOptionsV14), 48),
@@ -930,8 +1041,18 @@ def load_library(lib_path: Optional[Union[str, os.PathLike[str]]] = None) -> cty
     lib.sph_spec_stats_v12b_init.restype = None
     lib.sph_session_config_v12c_init.argtypes = [ctypes.POINTER(SphSessionConfigV12c)]
     lib.sph_session_config_v12c_init.restype = None
+    lib.sph_executed_policy_v12c_init.argtypes = [ctypes.POINTER(SphExecutedPolicyV12c)]
+    lib.sph_executed_policy_v12c_init.restype = None
+    lib.sph_state_slot_info_init.argtypes = [ctypes.POINTER(SphStateSlotInfo)]
+    lib.sph_state_slot_info_init.restype = None
     lib.sph_moe_stream_options_v13_init.argtypes = [ctypes.POINTER(SphMoeStreamOptionsV13)]
     lib.sph_moe_stream_options_v13_init.restype = None
+    if hasattr(lib, "sph_session_config_v15_init"):
+        lib.sph_session_config_v15_init.argtypes = [ctypes.POINTER(SphSessionConfigV15)]
+        lib.sph_session_config_v15_init.restype = None
+    if hasattr(lib, "sph_prefix_checkpoint_info_v15_init"):
+        lib.sph_prefix_checkpoint_info_v15_init.argtypes = [ctypes.POINTER(SphPrefixCheckpointInfoV15)]
+        lib.sph_prefix_checkpoint_info_v15_init.restype = None
     lib.sph_asr_model_info_v14_init.argtypes = [ctypes.POINTER(SphAsrModelInfoV14)]
     lib.sph_asr_model_info_v14_init.restype = None
     lib.sph_asr_decode_options_v14_init.argtypes = [ctypes.POINTER(SphAsrDecodeOptionsV14)]
@@ -1015,11 +1136,35 @@ def load_library(lib_path: Optional[Union[str, os.PathLike[str]]] = None) -> cty
     ]
     lib.sph_runtime_session_create_v13.restype = ctypes.c_int32
 
+    if hasattr(lib, "sph_runtime_session_create_v15"):
+        lib.sph_runtime_session_create_v15.argtypes = [
+            c_vp,
+            ctypes.POINTER(SphSessionConfig),
+            ctypes.POINTER(SphGpuSessionOptionsV12),
+            ctypes.POINTER(SphSpecSessionOptionsV12b),
+            ctypes.POINTER(SphSessionConfigV12c),
+            ctypes.POINTER(SphMoeStreamOptionsV13),
+            ctypes.POINTER(SphSessionConfigV15),
+            ctypes.POINTER(c_vp),
+            ctypes.POINTER(SphError),
+        ]
+        lib.sph_runtime_session_create_v15.restype = ctypes.c_int32
+
     lib.sph_runtime_session_destroy.argtypes = [c_vp]
     lib.sph_runtime_session_destroy.restype = None
 
     lib.sph_runtime_session_reset.argtypes = [c_vp]
     lib.sph_runtime_session_reset.restype = ctypes.c_int32
+
+    lib.sph_runtime_session_slot_count.argtypes = [c_vp]
+    lib.sph_runtime_session_slot_count.restype = ctypes.c_uint32
+
+    lib.sph_runtime_session_get_slot_info.argtypes = [
+        c_vp,
+        ctypes.c_uint32,
+        ctypes.POINTER(SphStateSlotInfo),
+    ]
+    lib.sph_runtime_session_get_slot_info.restype = ctypes.c_int32
 
     lib.sph_runtime_session_set_penalty_window_v11.argtypes = [
         c_vp,
@@ -1037,11 +1182,40 @@ def load_library(lib_path: Optional[Union[str, os.PathLike[str]]] = None) -> cty
     lib.sph_runtime_get_executed_policy.argtypes = [c_vp, ctypes.POINTER(SphExecutedPolicy)]
     lib.sph_runtime_get_executed_policy.restype = ctypes.c_int32
 
+    lib.sph_runtime_get_executed_policy_v12c.argtypes = [
+        c_vp,
+        ctypes.POINTER(SphExecutedPolicyV12c),
+    ]
+    lib.sph_runtime_get_executed_policy_v12c.restype = ctypes.c_int32
+
     lib.sph_runtime_get_gpu_residency_v12.argtypes = [c_vp, ctypes.POINTER(SphGpuResidencyStatsV12)]
     lib.sph_runtime_get_gpu_residency_v12.restype = ctypes.c_int32
 
     lib.sph_runtime_get_spec_stats_v12b.argtypes = [c_vp, ctypes.POINTER(SphSpecStatsV12b)]
     lib.sph_runtime_get_spec_stats_v12b.restype = ctypes.c_int32
+
+    if hasattr(lib, "sph_runtime_prefix_checkpoint_save_v15"):
+        lib.sph_runtime_prefix_checkpoint_save_v15.argtypes = [
+            c_vp,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(SphError),
+        ]
+        lib.sph_runtime_prefix_checkpoint_save_v15.restype = ctypes.c_int32
+
+    if hasattr(lib, "sph_runtime_get_prefix_checkpoint_info_v15"):
+        lib.sph_runtime_get_prefix_checkpoint_info_v15.argtypes = [
+            c_vp,
+            ctypes.POINTER(SphPrefixCheckpointInfoV15),
+        ]
+        lib.sph_runtime_get_prefix_checkpoint_info_v15.restype = ctypes.c_int32
+
+    if hasattr(lib, "sph_runtime_session_truncate_kv_v15"):
+        lib.sph_runtime_session_truncate_kv_v15.argtypes = [
+            c_vp,
+            ctypes.c_uint32,
+            ctypes.POINTER(SphError),
+        ]
+        lib.sph_runtime_session_truncate_kv_v15.restype = ctypes.c_int32
 
     # LLM Eval / Sample / Speculative Step
     lib.sph_runtime_eval_tokens.argtypes = [
@@ -1414,6 +1588,7 @@ class CuckooModel:
         *,
         backend: str = "auto",
         max_seq: int = 0,
+        max_batch_tokens: int = 0,
         threads: int = 0,
         seed: int = 42,
         profile: Optional[str] = None,
@@ -1435,7 +1610,20 @@ class CuckooModel:
         adaptive_draft: bool = True,
         mtp_greedy_draft: bool = True,
         kv_codec: str = "fp16",
+        sparse_cat0: bool = False,
+        sparse_topk: int = 2048,
+        sparse_local: int = 512,
+        sparse_sink: int = 64,
+        sparse_on_prefill: bool = True,
+        sparse_on_decode: bool = True,
         greedy: bool = False,
+        temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        repeat_penalty: Optional[float] = None,
+        max_new_tokens: Optional[int] = None,
+        prefix_checkpoint: bool = False,
         penalty_window: Optional[Union[int, str]] = None,
         vram_budget_mb: int = 0,
         ram_budget_mb: int = 0,
@@ -1509,6 +1697,8 @@ class CuckooModel:
         cfg.guard_mode = _GUARD_MAP[guard_mode]
         if max_seq > 0:
             cfg.max_seq = max_seq
+        if max_batch_tokens > 0:
+            cfg.max_batch_tokens = max_batch_tokens
         if ram_budget_mb > 0:
             cfg.memory_budget_bytes = ram_budget_mb * 1024 * 1024
         if audio_dither is not None:
@@ -1521,6 +1711,41 @@ class CuckooModel:
             )
             cfg.override_do_sample = 0
             cfg.override_temperature = 0.0
+        if temperature is not None:
+            cfg.strict_passport_override = 1
+            tval = float(temperature)
+            if tval <= 0.0:
+                cfg.passport_override_mask |= (
+                    SPH_PASSPORT_OVERRIDE_DO_SAMPLE | SPH_PASSPORT_OVERRIDE_TEMPERATURE
+                )
+                cfg.override_do_sample = 0
+                cfg.override_temperature = 0.0
+            else:
+                cfg.passport_override_mask |= (
+                    SPH_PASSPORT_OVERRIDE_DO_SAMPLE | SPH_PASSPORT_OVERRIDE_TEMPERATURE
+                )
+                cfg.override_do_sample = 1
+                cfg.override_temperature = tval
+        if top_p is not None:
+            cfg.strict_passport_override = 1
+            cfg.passport_override_mask |= SPH_PASSPORT_OVERRIDE_TOP_P
+            cfg.override_top_p = float(top_p)
+        if top_k is not None:
+            cfg.strict_passport_override = 1
+            cfg.passport_override_mask |= SPH_PASSPORT_OVERRIDE_TOP_K
+            cfg.override_top_k = max(0, int(top_k))
+        if presence_penalty is not None:
+            cfg.strict_passport_override = 1
+            cfg.passport_override_mask |= SPH_PASSPORT_OVERRIDE_PRESENCE_PENALTY
+            cfg.override_presence_penalty = float(presence_penalty)
+        if repeat_penalty is not None:
+            cfg.strict_passport_override = 1
+            cfg.passport_override_mask |= SPH_PASSPORT_OVERRIDE_REPEAT_PENALTY
+            cfg.override_repeat_penalty = float(repeat_penalty)
+        if max_new_tokens is not None and int(max_new_tokens) > 0:
+            cfg.strict_passport_override = 1
+            cfg.passport_override_mask |= SPH_PASSPORT_OVERRIDE_MAX_NEW_TOKENS
+            cfg.override_max_new_tokens = int(max_new_tokens)
 
         prof_bytes = profile.encode("utf-8") if profile else None
         if prof_bytes is not None:
@@ -1603,7 +1828,7 @@ class CuckooModel:
 
         v12c_ptr = None
         v12c = SphSessionConfigV12c()
-        if kv_codec != "fp32":
+        if kv_codec != "fp32" or sparse_cat0:
             self._lib.sph_session_config_v12c_init(ctypes.byref(v12c))
             if kv_codec == "fp16":
                 v12c.kv_k_codec = SPH_V12C_KV_CODEC_FP16
@@ -1617,8 +1842,21 @@ class CuckooModel:
                 v12c.kv_k_codec = SPH_V12C_KV_CODEC_SPLIT_Q4_ROPE
                 v12c.kv_v_codec = SPH_V12C_KV_CODEC_Q4_NOPE
                 v12c.kv_rope_codec = SPH_V12C_KV_CODEC_FP16
+            elif kv_codec == "fp32":
+                v12c.kv_k_codec = SPH_V12C_KV_CODEC_FP32
+                v12c.kv_v_codec = SPH_V12C_KV_CODEC_FP32
+                v12c.kv_rope_codec = SPH_V12C_KV_CODEC_FP16
             else:
                 raise ValueError(f"Unknown kv_codec '{kv_codec}' (expected fp16|q8|turbo|fp32)")
+            if sparse_cat0:
+                v12c.sparse_kind = SPH_V12C_SPARSE_CAT0_POLE_H
+                v12c.sparse_mode = SPH_V12C_SPARSE_MODE_PINNED
+                v12c.sparse_group_size = 64
+                v12c.sparse_sink_tokens = max(1, int(sparse_sink))
+                v12c.sparse_local_tokens = max(1, int(sparse_local))
+                v12c.sparse_topk_tokens = max(64, int(sparse_topk))
+                v12c.sparse_active_on_prefill = 1 if sparse_on_prefill else 0
+                v12c.sparse_active_on_decode = 1 if sparse_on_decode else 0
             v12c_ptr = ctypes.byref(v12c)
 
         moe_ptr = None
@@ -1640,6 +1878,42 @@ class CuckooModel:
         spec_opts = SphSpecSessionOptionsV12b()
         self._lib.sph_spec_session_options_v12b_init(ctypes.byref(spec_opts))
         used_spec_opts = False
+
+        v15_ptr = None
+        v15 = SphSessionConfigV15()
+        use_v15 = bool(prefix_checkpoint) and hasattr(self._lib, "sph_runtime_session_create_v15")
+        if use_v15:
+            self._lib.sph_session_config_v15_init(ctypes.byref(v15))
+            v15.flags = SPH_V15_SESS_OPT_PREFIX_CHECKPOINT
+            v15_ptr = ctypes.byref(v15)
+
+        def _create_sess_call(s_ptr: object) -> int:
+            if use_v15:
+                return int(
+                    self._lib.sph_runtime_session_create_v15(
+                        self._handle,
+                        ctypes.byref(cfg),
+                        ctypes.byref(gpu_opts),
+                        s_ptr,
+                        v12c_ptr,
+                        moe_ptr,
+                        v15_ptr,
+                        ctypes.byref(sess_handle),
+                        ctypes.byref(err),
+                    )
+                )
+            return int(
+                self._lib.sph_runtime_session_create_v13(
+                    self._handle,
+                    ctypes.byref(cfg),
+                    ctypes.byref(gpu_opts),
+                    s_ptr,
+                    v12c_ptr,
+                    moe_ptr,
+                    ctypes.byref(sess_handle),
+                    ctypes.byref(err),
+                )
+            )
 
         if try_spec:
             vsz = self.vocab_size
@@ -1667,31 +1941,13 @@ class CuckooModel:
             spec_opts.mtp_draft_vocab_fast_limit = d_fvoc
             spec_opts.spec_flags = s_flags
 
-            st = self._lib.sph_runtime_session_create_v13(
-                self._handle,
-                ctypes.byref(cfg),
-                ctypes.byref(gpu_opts),
-                ctypes.byref(spec_opts),
-                v12c_ptr,
-                moe_ptr,
-                ctypes.byref(sess_handle),
-                ctypes.byref(err),
-            )
+            st = _create_sess_call(ctypes.byref(spec_opts))
             used_spec_opts = st == SPH_OK
             if st == SPH_ERR_UNSUPPORTED_FEATURE:
                 if eff_mtp == "auto" and want_sphota:
                     spec_opts.mtp_enabled = 0
                     self._lib.sph_error_init(ctypes.byref(err))
-                    st = self._lib.sph_runtime_session_create_v13(
-                        self._handle,
-                        ctypes.byref(cfg),
-                        ctypes.byref(gpu_opts),
-                        ctypes.byref(spec_opts),
-                        v12c_ptr,
-                        moe_ptr,
-                        ctypes.byref(sess_handle),
-                        ctypes.byref(err),
-                    )
+                    st = _create_sess_call(ctypes.byref(spec_opts))
                     used_spec_opts = st == SPH_OK
                 if (
                     st == SPH_ERR_UNSUPPORTED_FEATURE
@@ -1699,31 +1955,17 @@ class CuckooModel:
                     and eff_sphota != "on"
                 ):
                     self._lib.sph_error_init(ctypes.byref(err))
-                    st = self._lib.sph_runtime_session_create_v13(
-                        self._handle,
-                        ctypes.byref(cfg),
-                        ctypes.byref(gpu_opts),
-                        None,
-                        v12c_ptr,
-                        moe_ptr,
-                        ctypes.byref(sess_handle),
-                        ctypes.byref(err),
-                    )
+                    st = _create_sess_call(None)
                     used_spec_opts = False
         else:
-            st = self._lib.sph_runtime_session_create_v13(
-                self._handle,
-                ctypes.byref(cfg),
-                ctypes.byref(gpu_opts),
-                None,
-                v12c_ptr,
-                moe_ptr,
-                ctypes.byref(sess_handle),
-                ctypes.byref(err),
-            )
+            st = _create_sess_call(None)
 
         if st != SPH_OK or not sess_handle.value:
-            raise CuckooError("sph_runtime_session_create_v13", st, err)
+            raise CuckooError(
+                "sph_runtime_session_create_v15" if use_v15 else "sph_runtime_session_create_v13",
+                st,
+                err,
+            )
 
         sp_st = SphSpecStatsV12b()
         self._lib.sph_spec_stats_v12b_init(ctypes.byref(sp_st))
@@ -1820,6 +2062,156 @@ class CuckooSession:
         self._lib.sph_executed_policy_init(ctypes.byref(pol))
         self._lib.sph_runtime_get_executed_policy(self._handle, ctypes.byref(pol))
         return pol
+
+    @property
+    def policy_v12c(self) -> SphExecutedPolicyV12c:
+        pol = SphExecutedPolicyV12c()
+        self._lib.sph_executed_policy_v12c_init(ctypes.byref(pol))
+        self._lib.sph_runtime_get_executed_policy_v12c(self._handle, ctypes.byref(pol))
+        return pol
+
+    @property
+    def checkpoint_info(self) -> SphPrefixCheckpointInfoV15:
+        info = SphPrefixCheckpointInfoV15()
+        if hasattr(self._lib, "sph_prefix_checkpoint_info_v15_init") and hasattr(
+            self._lib, "sph_runtime_get_prefix_checkpoint_info_v15"
+        ):
+            self._lib.sph_prefix_checkpoint_info_v15_init(ctypes.byref(info))
+            self._lib.sph_runtime_get_prefix_checkpoint_info_v15(
+                self._handle, ctypes.byref(info)
+            )
+        return info
+
+    def slot_infos(self) -> List[Dict[str, object]]:
+        n = int(self._lib.sph_runtime_session_slot_count(self._handle))
+        out: List[Dict[str, object]] = []
+        for idx in range(n):
+            si = SphStateSlotInfo()
+            self._lib.sph_state_slot_info_init(ctypes.byref(si))
+            if self._lib.sph_runtime_session_get_slot_info(self._handle, idx, ctypes.byref(si)) == SPH_OK:
+                out.append(
+                    {
+                        "layer_idx": int(si.layer_idx),
+                        "codec_id": int(si.codec_id),
+                        "capacity_tokens": int(si.capacity_tokens),
+                        "used_tokens": int(si.used_tokens),
+                        "allocated_bytes": int(si.allocated_bytes),
+                        "kind": si.kind.decode("utf-8", errors="replace"),
+                        "slot_name": si.slot_name.decode("utf-8", errors="replace"),
+                        "pos_mode": si.pos_mode.decode("utf-8", errors="replace"),
+                    }
+                )
+        return out
+
+    def save_prefix_checkpoint(self) -> int:
+        if not hasattr(self._lib, "sph_runtime_prefix_checkpoint_save_v15"):
+            raise CuckooError("sph_runtime_prefix_checkpoint_save_v15", SPH_ERR_UNSUPPORTED_FEATURE)
+        out_pos = ctypes.c_uint32(0)
+        err = SphError()
+        self._lib.sph_error_init(ctypes.byref(err))
+        st = self._lib.sph_runtime_prefix_checkpoint_save_v15(
+            self._handle, ctypes.byref(out_pos), ctypes.byref(err)
+        )
+        if st != SPH_OK:
+            raise CuckooError("sph_runtime_prefix_checkpoint_save_v15", st, err)
+        return int(out_pos.value)
+
+    def truncate_kv(self, target_pos: int) -> None:
+        if not hasattr(self._lib, "sph_runtime_session_truncate_kv_v15"):
+            raise CuckooError("sph_runtime_session_truncate_kv_v15", SPH_ERR_UNSUPPORTED_FEATURE)
+        err = SphError()
+        self._lib.sph_error_init(ctypes.byref(err))
+        st = self._lib.sph_runtime_session_truncate_kv_v15(
+            self._handle, int(target_pos), ctypes.byref(err)
+        )
+        if st != SPH_OK:
+            raise CuckooError("sph_runtime_session_truncate_kv_v15", st, err)
+
+    def memory_passport(self, *, runtime_overhead_gb: float = 0.25) -> Dict[str, object]:
+        """Exact runtime memory passport measured directly from C11 residency & KV telemetry."""
+        pol = self.policy
+        p12 = self.policy_v12c
+        gpu = self.gpu_residency
+        sp = self.spec_stats
+        cp = self.checkpoint_info
+        slots = self.slot_infos()
+
+        by_kind: Dict[str, int] = {}
+        for s in slots:
+            k = str(s["kind"])
+            by_kind[k] = by_kind.get(k, 0) + int(s["allocated_bytes"])
+
+        file_bytes = os.path.getsize(self._model._path) if os.path.isfile(self._model._path) else 0
+        w_vram = int(gpu.vram_weights_bytes)
+        state_vram = int(gpu.vram_state_bytes)
+        scratch_vram = int(gpu.vram_scratch_bytes)
+        spec_vram = int(sp.spec_vram_bytes)
+        cp_vram = int(cp.checkpoint_vram_bytes)
+        host_embed_on = bool(self._eff_gpu_flags & SPH_GPU_OPT_V12_HOST_EMBED_TABLE)
+
+        # If CPU-only session, report host weights + allocated KV/state
+        total_vram_bytes = w_vram + state_vram + scratch_vram + spec_vram + cp_vram
+        overhead_bytes = int(max(0.0, float(runtime_overhead_gb)) * 1e9)
+        min_vram_bytes = total_vram_bytes + overhead_bytes
+        # Unified memory also includes host-resident embedding table & CPU fallback/checkpoint buffers
+        host_embed_est = max(0, file_bytes - w_vram) if (host_embed_on and w_vram > 0) else 0
+        min_unified_bytes = (
+            min_vram_bytes
+            + host_embed_est
+            + int(gpu.cpu_fallback_bytes)
+            + int(cp.checkpoint_host_bytes)
+            + int(sp.spec_state_bytes)
+        )
+
+        kv_comp = int(p12.kv_bytes_compressed) if int(p12.kv_bytes_compressed) > 0 else int(pol.kv_bytes_allocated)
+        kv_fp32 = int(p12.kv_bytes_fp32_baseline)
+        kv_fp16_ref = kv_fp32 // 2 if kv_fp32 > 0 else kv_comp
+        ratio_vs_fp16 = (kv_fp16_ref / kv_comp) if (kv_fp16_ref > 0 and kv_comp > 0) else 1.0
+
+        return {
+            "model_path": self._model._path,
+            "arch": pol.arch_id.decode("utf-8", errors="replace"),
+            "backend": pol.backend_name.decode("utf-8", errors="replace"),
+            "max_seq": int(pol.max_seq),
+            "residency_tier": int(gpu.residency_tier),
+            "gpu_layers": int(gpu.gpu_layers),
+            "total_layers": int(gpu.total_layers),
+            "unified_memory": bool(gpu.unified_memory),
+            "host_embed": host_embed_on,
+            "mtp_active": bool(sp.mtp_active),
+            "sphota_active": bool(sp.sphota_active),
+            "prefix_checkpoint_enabled": bool(cp.checkpoint_enabled),
+            "kv_codec_requested": self._kv_codec,
+            "kv_k_codec": _KV_CODEC_ID_NAMES.get(int(p12.effective_kv_k_codec), str(int(p12.effective_kv_k_codec))),
+            "kv_v_codec": _KV_CODEC_ID_NAMES.get(int(p12.effective_kv_v_codec), str(int(p12.effective_kv_v_codec))),
+            "kv_rope_codec": _KV_CODEC_ID_NAMES.get(int(p12.effective_kv_rope_codec), str(int(p12.effective_kv_rope_codec))),
+            "file_size_bytes": file_bytes,
+            "file_size_gb": round(file_bytes / 1e9, 3),
+            "vram_weights_bytes": w_vram,
+            "vram_state_bytes": state_vram,
+            "vram_scratch_bytes": scratch_vram,
+            "spec_vram_bytes": spec_vram,
+            "checkpoint_vram_bytes": cp_vram,
+            "kv_bytes_allocated": int(pol.kv_bytes_allocated),
+            "kv_bytes_compressed": kv_comp,
+            "kv_bytes_fp16_reference": kv_fp16_ref,
+            "kv_bytes_fp32_baseline": kv_fp32,
+            "kv_compression_ratio_vs_fp16": round(ratio_vs_fp16, 3),
+            "weights_vram_gb": round(w_vram / 1e9, 3),
+            "state_vram_gb": round(state_vram / 1e9, 3),
+            "kv_cache_gb": round(kv_comp / 1e9, 3),
+            "fp16_kv_reference_gb": round(kv_fp16_ref / 1e9, 3),
+            "kv_savings_vs_fp16_gb": round(max(0, kv_fp16_ref - kv_comp) / 1e9, 3),
+            "scratch_vram_gb": round(scratch_vram / 1e9, 3),
+            "spec_vram_gb": round(spec_vram / 1e9, 3),
+            "checkpoint_vram_gb": round(cp_vram / 1e9, 3),
+            "measured_vram_gb": round(total_vram_bytes / 1e9, 3),
+            "runtime_overhead_gb": round(float(runtime_overhead_gb), 3),
+            "min_vram_gb": round(min_vram_bytes / 1e9, 2),
+            "min_unified_gb": round(min_unified_bytes / 1e9, 2),
+            "vram_total_device_gb": round(int(gpu.vram_total_bytes) / 1e9, 2),
+            "slot_breakdown_gb": {k: round(v / 1e9, 4) for k, v in sorted(by_kind.items())},
+        }
 
     @property
     def gpu_residency(self) -> SphGpuResidencyStatsV12:
@@ -2403,6 +2795,85 @@ class CuckooSession:
         return self.transcribe_pcm(pcm, **kwargs)  # type: ignore[arg-type]
 
     # ---- LLM API ----
+
+    def resolve_eos_ids(self, eos_ids: Optional[Sequence[int]] = None) -> List[int]:
+        if eos_ids is not None:
+            return sorted({int(x) for x in eos_ids})
+        if int(self._model.passport.eos_count) > 0:
+            return sorted(
+                {
+                    int(self._model.passport.eos_ids[i])
+                    for i in range(
+                        min(int(self._model.passport.eos_count), SPH_PASSPORT_MAX_EOS_IDS)
+                    )
+                }
+            )
+        return list(self._model.fallback_eos_ids)
+
+    def eval_tokens_into(
+        self,
+        token_ids: Sequence[int],
+        logits_buf: ctypes.Array,
+    ) -> None:
+        """Evaluate `token_ids` and write final-token logits into caller-owned `logits_buf`."""
+        n = len(token_ids)
+        if n <= 0:
+            raise ValueError("token_ids must not be empty")
+        vocab_size = self._model.vocab_size
+        p_arr = (ctypes.c_uint32 * n)(*token_ids)
+        err = SphError()
+        self._lib.sph_error_init(ctypes.byref(err))
+        st = self._lib.sph_runtime_eval_tokens(
+            self._handle, p_arr, n, logits_buf, vocab_size, ctypes.byref(err)
+        )
+        if st != SPH_OK:
+            raise CuckooError("sph_runtime_eval_tokens", st, err)
+
+    def sample_next_from(
+        self,
+        logits_buf: ctypes.Array,
+    ) -> Tuple[int, SphLoopGuardStepResult]:
+        """Sample one token using the session's C11 passport and Observer Loop Guard v2."""
+        vocab_size = self._model.vocab_size
+        next_tok = ctypes.c_uint32(0)
+        guard = SphLoopGuardStepResult()
+        self._lib.sph_loop_guard_step_result_init(ctypes.byref(guard))
+        err = SphError()
+        self._lib.sph_error_init(ctypes.byref(err))
+        st = self._lib.sph_runtime_sample_next(
+            self._handle,
+            logits_buf,
+            vocab_size,
+            ctypes.byref(next_tok),
+            ctypes.byref(guard),
+            ctypes.byref(err),
+        )
+        if st != SPH_OK:
+            raise CuckooError("sph_runtime_sample_next", st, err)
+        return int(next_tok.value), guard
+
+    def spec_step(
+        self,
+        anchor_token_id: int,
+    ) -> Tuple[List[int], bool, SphLoopGuardStepResult]:
+        """Run one speculative step (Sphota/MTP) and return `(committed_ids, eos_hit, guard)`."""
+        step = SphSpecStepResultV12b()
+        self._lib.sph_spec_step_result_v12b_init(ctypes.byref(step))
+        guard = SphLoopGuardStepResult()
+        self._lib.sph_loop_guard_step_result_init(ctypes.byref(guard))
+        err = SphError()
+        self._lib.sph_error_init(ctypes.byref(err))
+        st = self._lib.sph_runtime_generate_spec_step_v12b(
+            self._handle,
+            int(anchor_token_id),
+            ctypes.byref(step),
+            ctypes.byref(guard),
+            ctypes.byref(err),
+        )
+        if st != SPH_OK:
+            raise CuckooError("sph_runtime_generate_spec_step_v12b", st, err)
+        ids = [int(step.committed_ids[i]) for i in range(int(step.num_committed))]
+        return ids, bool(step.eos_hit), guard
 
     def generate_ids(
         self,
