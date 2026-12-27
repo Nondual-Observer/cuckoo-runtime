@@ -3,6 +3,21 @@
 All notable releases of the public **Cuckoo Runtime** binary SDK are documented here.
 This project follows Semantic Versioning starting from `v0.1.0` (Public Beta).
 
+## v0.2.3 (2026-12-27)
+
+CUDA Roofline Recovery, DeltaNet WY shared-memory optimization, Apple Metal / ARM64 CPU kernel upgrades, and additive C11 ABI `v1.7` (213 exported symbols, frozen snapshot `6ccfdc6`).
+
+### Highlights
+- **CUDA Roofline Recovery and Zero-Spill Kernels (NVIDIA Tesla T4, CUDA 13.0):**
+  - Replaced legacy cuBLAS GEMM paths in hot decode/prefill loops with register-resident swizzled spherical kernels (`0 B` ptxas spills, `32` registers on `k_v20_dn_m1_state_256blk_f32`, `lm_head` up to 249.9 GB/s in `cuckoo_bench` 27/27 PASS with 0 hot-path allocations).
+  - Compacted GatedDeltaNet WY prefill shared memory to 32,768 B or less (31,280 / 28,592 / 32,336 B), delivering 2.50x faster 4,195-token prefill on Tesla T4 (1,053.9 tok/s on Qwen3.5-4B, 717.2 tok/s on Qwen3.5-9B) with 128/128 bit-exact turbo vs. WY FP32 parity.
+  - Single-step Tesla T4 decode without MTP now beats `llama.cpp Q4_K_M` on both models: Qwen3.5-4B (`Cuckoo 4-8-4`, 4.7 bpw, 2.55 GB) reaches **58.29 tok/s** (148.6 GB/s effective; 83.94 tok/s K=1, 91.56 tok/s K=2) vs. 55.50 tok/s; Qwen3.5-9B (`Cuckoo 4-8-6`, 4.9 bpw, 5.61 GB) reaches **33.31 tok/s** (186.9 GB/s effective; 52.09 tok/s K=1, 53.38 tok/s K=2) vs. 28.62 tok/s (+16.4%).
+- **Apple Silicon Metal and ARM64 CPU 8T Speedups (carried from P8 / v0.2.2 into v0.2.3):**
+  - Qwen3.5-4B Metal reaches 59.4 tok/s (prose, K=1) and 64.0 tok/s (code, K=2) with 430.8 tok/s 512-tok prefill and 181.1 tok/s 16K prefill (3.30x vs. strict); ARM64 CPU 8T reaches 24.08 tok/s (K=0) and 29.10 tok/s (K=2) with 150.8 tok/s prefill (5.29x vs. strict).
+  - Qwen3.5-9B Metal reaches 41.1 tok/s (prose, K=1), 46.7 tok/s (thinking default), and 47.6 tok/s (code, K=1) with 143.5 tok/s 16K prefill (3.01x vs. strict).
+- **Additive C11 ABI `v1.7` (213 exported symbols, 0 C++ leaks):** added 3 Observer Loop Guard v2.5 escalation symbols (`sph_loop_guard_escalation_v17_init`, `sph_loop_guard_get_escalation_v17`, `sph_runtime_llm_batch_damp_gdn_v17`) plus SentencePiece byte-fallback fix for Cohere ASR.
+- **Full 4/4 CUDA Compute Sanitizer and Cross-Platform Certification:** 33/33 ctest PASS on both NVIDIA Tesla T4 (CUDA 13.0) and Apple M1 Max (Metal + CPU), 8/8 D-30 gates PASS, 0 compiler warnings, and clean `compute-sanitizer` across all 4 checkers (`memcheck=0`, `synccheck=0`, `initcheck=0`, `racecheck=13/13 clean with 0 errors and 0 warnings`).
+
 ## v0.2.0 (2026-12-25)
 
 Major runtime, serving, and ABI expansion bringing native continuous-batching GPU execution, OpenAI-compatible HTTP serving with agentic tool calling, 262K-token 4-bit spherical KV cache, and additive C11 ABI `v1.6` (210 exported symbols).
