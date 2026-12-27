@@ -17,6 +17,7 @@ CUDA Roofline Recovery, DeltaNet WY shared-memory optimization, Apple Metal / AR
   - Qwen3.5-9B Metal reaches 41.1 tok/s (prose, K=1), 46.7 tok/s (thinking default), and 47.6 tok/s (code, K=1) with 143.5 tok/s 16K prefill (3.01x vs. strict).
 - **Additive C11 ABI `v1.7` (213 exported symbols, 0 C++ leaks):** added 3 Observer Loop Guard v2.5 escalation symbols (`sph_loop_guard_escalation_v17_init`, `sph_loop_guard_get_escalation_v17`, `sph_runtime_llm_batch_damp_gdn_v17`) plus SentencePiece byte-fallback fix for Cohere ASR.
 - **Full 4/4 CUDA Compute Sanitizer and Cross-Platform Certification:** 33/33 ctest PASS on both NVIDIA Tesla T4 (CUDA 13.0) and Apple M1 Max (Metal + CPU), 8/8 D-30 gates PASS, 0 compiler warnings, and clean `compute-sanitizer` across all 4 checkers (`memcheck=0`, `synccheck=0`, `initcheck=0`, `racecheck=13/13 clean with 0 errors and 0 warnings`).
+- **Linux x86_64 Portability Hotfix (D-31h, in-place v0.2.3 Linux archive refresh):** eliminated pre-CPUID EVEX/VEX emission in AVX dispatch initialization so both Linux archives run cleanly on all x86_64 CPUs without AVX-512 (verified on AMD EPYC 7402P with 0 SIGILL), rebuilt against Ubuntu 22.04 (`glibc 2.35`) for Ubuntu 22.04 and 24.04 compatibility.
 
 ## v0.2.0 (2026-12-25)
 
