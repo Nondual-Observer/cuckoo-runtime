@@ -252,6 +252,8 @@ class CuckooTokenizer:
         if _HfTokenizer is not None:
             self._backend = "tokenizers"
             self._hf = _HfTokenizer.from_str(raw_json.decode("utf-8"))
+            if not hasattr(self._hf, "encode") and hasattr(self._hf, "compile"):
+                self._hf = self._hf.compile()
             self._py = None
         else:
             self._backend = "stdlib_bpe"

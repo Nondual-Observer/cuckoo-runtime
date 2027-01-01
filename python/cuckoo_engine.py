@@ -2250,6 +2250,8 @@ class CuckooModel:
             ) from exc
 
         tok = _HfTokenizer.from_file(tok_path)
+        if not hasattr(tok, "encode") and hasattr(tok, "compile"):
+            tok = tok.compile()
         prompt_ids = tok.encode(prompt).ids
         with self.create_session(
             backend=backend,
