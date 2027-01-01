@@ -1,36 +1,36 @@
 cff-version: 1.2.0
-message: "If you use Cuckoo Runtime (libsph_shared, C11 ABI, Python SDK, or prebuilt CLI tools) in academic research, please cite this release. Released under Cuckoo Non-Commercial Research License v1.0 (No patent license is granted for commercial use.)."
+message: "If you use Cuckoo Runtime / Cuckoo Engine v3.0.0 (libsph_shared, C11 ABI, Python SDK, or prebuilt CLI tools) in academic research, please cite this release. Released under Cuckoo Non-Commercial Research License v1.0 (No patent license is granted for commercial use.)."
 type: software
-title: "Cuckoo Runtime: Native C11/CUDA/Metal/CPU Inference Runtime for Spherical-Compressed ASR and Reasoning LLM Models (.sph)"
+title: "Cuckoo Engine v3.0.0 (libsph): Native C11/CUDA/Metal/CPU Inference Runtime for Spherical and E8 Lattice Quantized LLM, MoE, VLM, and ASR Models (.sph)"
 authors:
   - family-names: "Zhuk"
     given-names: "Igor M."
     orcid: "https://orcid.org/0009-0003-1670-8388"
-version: "0.2.3"
+version: "3.0.0"
 identifiers:
   - type: doi
     value: "10.5281/zenodo.25509811"
     description: "Zenodo Concept DOI (always resolves to latest version)"
-date-released: "2026-12-27"
+date-released: "2027-01-01"
 repository-code: "https://github.com/Nondual-Observer/cuckoo-runtime"
 license-url: "https://github.com/Nondual-Observer/cuckoo-runtime/blob/main/LICENSE"
 keywords:
+  - "Cuckoo Engine"
   - "Cuckoo Runtime"
   - "inference engine"
   - "spherical quantization"
-  - "data-free 4-bit quantization"
-  - "speech recognition"
+  - "E8 lattice quantization"
+  - "data-free quantization"
+  - "Mixture of Experts"
+  - "Qwen4"
+  - "Qwen3.5"
   - "Cohere Transcribe"
   - "Whisper"
-  - "GigaAM"
-  - "Qwen3.5"
   - "CUDA"
   - "Apple Metal"
+  - "Windows x64"
   - "C11 ABI"
   - "OpenAI-compatible server"
-  - "continuous batching"
-  - "tool calling"
-  - "262K context"
 references:
   - type: article
     title: "Non-Dyadic Involutory Hadamard Transforms, Spherical Codebook Quantization, and Zero-Unpack Co-Design for Data-Free 4-Bit Compression of Hybrid Reasoning Models"

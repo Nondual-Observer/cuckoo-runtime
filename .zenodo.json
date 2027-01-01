@@ -1,8 +1,8 @@
 {
-  "title": "Cuckoo Runtime: Native C11/CUDA/Metal/CPU Inference Runtime for Spherical-Compressed ASR and Reasoning LLM Models (.sph)",
+  "title": "Cuckoo Engine v3.0.0 (libsph): Native C11/CUDA/Metal/CPU Inference Runtime for Spherical and E8 Lattice Quantized LLM, MoE, VLM, and ASR Models (.sph)",
   "upload_type": "software",
   "license": "other-nc",
-  "description": "Closed-binary public SDK for Cuckoo Runtime v0.2.3 (libsph_shared, cuckoo_asr, cuckoo_llm, cuckoo_bench, zero-framework OpenAI-compatible HTTP server serve_cuckoo.py with tool calling & 262K 4-bit spherical KV cache, continuous-batching GPU pool, frozen C11 ABI v1.7 with 213 exported symbols, CUDA Roofline Recovery & DeltaNet WY <= 32,768 B SMEM kernels, and zero-PyTorch Python wrapper) supporting data-free spherical-compressed (.sph) speech recognition (Cohere Transcribe 2.0 2.15B Cuckoo 4-8s-4 4.6 bpw & Nano 456M Cuckoo 4-8-8 5.1 bpw with 10-ms alignment, Whisper Large v3 Cuckoo 4-8-8 5.0 bpw, GigaAM-v4) and hybrid reasoning LLMs (Qwen3.5-4B Cuckoo 4-8-4 4.7 bpw & Qwen3.5-9B Cuckoo 4-8-6 4.9 bpw) across Linux CUDA 13.0 (sm_75-sm_90), macOS Apple Silicon Metal, and Linux x86_64 CPU (AVX-512/AVX2). Released under Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use.",
+  "description": "Closed-binary public SDK for Cuckoo Engine v3.0.0 (libsph_shared, cuckoo_llm, cuckoo_asr, cuckoo_bench, zero-framework OpenAI-compatible HTTP server serve_cuckoo.py with tool calling and 4-bit spherical KV cache, frozen C11 ABI with 213 exported symbols). Supports data-free spherical and E8 lattice quantized (.sph) models across four container generations without reconversion, including Qwen4-35B-A3B (Cuckoo 4-8-8, 4.6 bpw Core + SSD-resident PLE + MTP), Qwen3.8-27B, Qwen3.5-9B/4B, Whisper Large v3, and Cohere Transcribe 2.0 / Nano. Prebuilt releases ship for Linux x86-64 CUDA 12.4 (static runtime, sm_75-sm_90), Linux x86-64 CPU (glibc 2.35), macOS arm64 Apple Metal, and Windows x64 MSVC 2022 CPU. Released under Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use.",
   "creators": [
     {
       "name": "Zhuk, Igor M.",
@@ -10,20 +10,20 @@
     }
   ],
   "keywords": [
+    "Cuckoo Engine",
     "Cuckoo Runtime",
     "inference engine",
     "spherical quantization",
-    "data-free 4-bit quantization",
-    "speech recognition",
-    "ASR",
+    "E8 lattice quantization",
+    "data-free quantization",
+    "MoE streaming",
+    "Qwen4-35B-A3B",
+    "Qwen3.5",
     "Cohere Transcribe",
     "Whisper",
-    "GigaAM",
-    "Qwen3.5",
-    "OpenAI server",
-    "tool calling",
     "CUDA",
     "Apple Metal",
+    "Windows x64",
     "C11 ABI"
   ],
   "related_identifiers": [

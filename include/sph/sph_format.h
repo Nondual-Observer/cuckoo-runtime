@@ -78,8 +78,10 @@ extern "C" {
 #define SPH_REQ_FEAT_NONE          ((uint64_t)0ULL)
 #define SPH_REQ_FEAT_MULTI_SHARD   ((uint64_t)1ULL << 0) /* Logical package spans >1 .sph shard */
 #define SPH_REQ_FEAT_ZSTD_SECTIONS ((uint64_t)1ULL << 1) /* Reserved: zstd-compressed metadata/assets */
-#define SPH_REQ_FEAT_CAPSULE_IO    ((uint64_t)1ULL << 2) /* Page-aligned streaming capsules present */
-#define SPH_REQ_FEAT_KNOWN_MASK_A1 (SPH_REQ_FEAT_MULTI_SHARD | SPH_REQ_FEAT_CAPSULE_IO)
+#define SPH_REQ_FEAT_CAPSULE_IO     ((uint64_t)1ULL << 2) /* Page-aligned streaming capsules present */
+#define SPH_REQ_FEAT_D36_E8_MATH    ((uint64_t)1ULL << 3) /* Hyper-LUT-E8 / UE4M4 / I8_SYM_AMAX / Q_2048 / physical_transposed / q_axis */
+#define SPH_REQ_FEAT_KNOWN_MASK_A1  (SPH_REQ_FEAT_MULTI_SHARD | SPH_REQ_FEAT_CAPSULE_IO)
+#define SPH_REQ_FEAT_KNOWN_MASK_D36 (SPH_REQ_FEAT_KNOWN_MASK_A1 | SPH_REQ_FEAT_D36_E8_MATH) /* 0x0DULL */
 
 /* Optional features: unknown bit MUST be safely ignored by older readers */
 #define SPH_OPT_FEAT_NONE          ((uint64_t)0ULL)
@@ -148,7 +150,8 @@ typedef enum sph_dtype {
     SPH_DTYPE_FP8_E4M3       = 16,
     SPH_DTYPE_FP8_E5M2       = 17,
     SPH_DTYPE_FP4_E2M1       = 18,
-    SPH_DTYPE_UE8M0          = 19   /* OCP MX scale byte E in [0..254] -> 2^(E - 127), 255 = NaN */
+    SPH_DTYPE_UE8M0          = 19,  /* OCP MX scale byte E in [0..254] -> 2^(E - 127), 255 = NaN */
+    SPH_DTYPE_UE4M4          = 20   /* Unsigned E4M4 scale byte: u8 in [16..255], bias in [0..126] */
 } sph_dtype_t;
 
 typedef enum sph_codec {
@@ -159,6 +162,7 @@ typedef enum sph_codec {
     SPH_CODEC_U4_LUT16            = 2,  /* Packed 4-bit nibbles (low=even, high=odd) + 1D LUT16 + scale tensor */
     SPH_CODEC_I8_SYM              = 3,  /* Signed int8 [-127..127] + scale tensor */
     SPH_CODEC_VQ_SIGN_IDX         = 4,  /* Bit-packed signs + uint8 codebook indices (vector_dim >= 1) + scale tensor */
+    SPH_CODEC_I8_SYM_AMAX         = 5,  /* Signed int8 [-127..127] + raw FP16 amax scale (kSphInv127F32 = 0x3C010204) */
     /* Legacy interleaved / split codecs (for exact SPH3V30 and SPH4CPU readers) */
     SPH_CODEC_LEGACY_SPH3_U4_FP16 = 16, /* SPH3V30: split off_w (u4 nibbles) + off_sc (fp16), group 64 */
     SPH_CODEC_LEGACY_SPH3_I8_FP16 = 17, /* SPH3V30: split off_w (int8) + off_sc (fp16), group 64 */
@@ -178,7 +182,8 @@ typedef enum sph_transform_alg {
     SPH_TRANSFORM_NONE            = 0,
     SPH_TRANSFORM_FWHT            = 1,  /* Orthonormal Sylvester Fast Walsh-Hadamard (H_N / sqrt(N)) */
     SPH_TRANSFORM_PALEY2          = 2,  /* Reserved/Core: Orthonormal Paley Type-II Hadamard (non-power-of-2) */
-    SPH_TRANSFORM_RHT_SIGNS       = 3   /* Explicit byte/bit sign diagonal + Hadamard (never PRNG seed!) */
+    SPH_TRANSFORM_RHT_SIGNS       = 3,  /* Explicit byte/bit sign diagonal + Hadamard (never PRNG seed!) */
+    SPH_TRANSFORM_Q_SYMMETRIC_RHT = 4   /* Materialized involutory Q_N = D_s * (H_N / sqrt(N)) * D_s */
 } sph_transform_alg_t;
 
 typedef enum sph_transform_state {
@@ -193,7 +198,8 @@ typedef enum sph_aux_role {
     SPH_AUX_ROLE_ORIENTATION_IDX  = 2,  /* Lattice orientation / extremum index (e.g. HyperLUT-E8) */
     SPH_AUX_ROLE_OUTLIER_INDICES  = 3,  /* Protected channel / row index vector */
     SPH_AUX_ROLE_OUTLIER_VALUES   = 4,  /* Protected channel / row high-precision payload */
-    SPH_AUX_ROLE_ZERO_POINT       = 5   /* Optional asymmetric zero-point tensor */
+    SPH_AUX_ROLE_ZERO_POINT       = 5,  /* Optional asymmetric zero-point tensor */
+    SPH_AUX_ROLE_EXP_BIAS         = 6   /* Explicit RAW_U8 exponent bias stream (<= 126) for UE4M4 scales */
 } sph_aux_role_t;
 
 /* -------------------------------------------------------------------------- */

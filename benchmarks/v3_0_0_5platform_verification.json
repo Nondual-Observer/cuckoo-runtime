@@ -1,0 +1,114 @@
+{
+  "version": "3.0.0",
+  "date": "2027-01-01",
+  "c11_abi_exported_symbols": 213,
+  "ctest_targets_passed": "47/47",
+  "platforms": {
+    "apple_m1_max_32gb_metal": {
+      "ctest": "47/47 PASS",
+      "build_warnings": 0,
+      "qwen4_35b_a3b_e8_strict_32": {
+        "auto_full_dec_tps": 7.76,
+        "gpu_ram_dec_tps": 6.63,
+        "ssd_dec_tps": 3.56,
+        "disk_reads_ssd": 3335,
+        "disk_reads_auto": 0,
+        "unexpected_fallbacks": 0
+      },
+      "qwen4_35b_a3b_e8_prod_auto": {
+        "prefill_512_med_tps": 42.18,
+        "decode_m1_tps": 8.41,
+        "decode_mtp_k3_med_tps": 13.71,
+        "mtp_accept_pct": 70.83,
+        "mtp_greedy_parity": true
+      }
+    },
+    "windows_x64_msvc2022": {
+      "ctest": "47/47 PASS",
+      "build_warnings": 0,
+      "exported_c11_symbols": "213/213 exact",
+      "mangled_exports": 0,
+      "installed_consumers": "6/6 PASS",
+      "avx512_vnni_dispatch_verified": true
+    },
+    "nvidia_rtx_4090_24gb_sm89": {
+      "ctest": "47/47 PASS",
+      "build_warnings": 0,
+      "dense_q4_graph_med_tps": 523.06,
+      "dense_q4_nograph_med_tps": 476.32,
+      "qwen35_4b": {
+        "prefill_4k_med_tps": 4983.13,
+        "decode_m1_med_tps": 195.24,
+        "decode_mtp_k3_med_tps": 276.28,
+        "mtp_accept_pct": 75.0
+      },
+      "qwen35_9b": {
+        "prefill_4k_med_tps": 3431.57,
+        "decode_m1_med_tps": 122.93,
+        "decode_mtp_k3_med_tps": 153.73,
+        "mtp_accept_pct": 68.09
+      },
+      "qwen4_35b_a3b_e8_strict_32": {
+        "tier_resolved": "FULL",
+        "decode_tps": 31.31,
+        "prefill_ms": 413.4,
+        "disk_reads": 0,
+        "toks_fnv64": "40ae7938e0899f19",
+        "all_steps_logits_fnv64": "f3aa265d25326926"
+      },
+      "qwen4_vpeak_mb": 20433.1
+    },
+    "nvidia_a40_48gb_sm86_and_xeon_avx512_vnni": {
+      "ctest": "47/47 PASS",
+      "build_warnings": 0,
+      "compute_sanitizer_rc0": "32/34",
+      "dense_q4_graph_med_tps": 348.66,
+      "qwen35_4b": {
+        "prefill_4k_med_tps": 1982.43,
+        "decode_m1_med_tps": 139.43,
+        "decode_mtp_k3_med_tps": 189.55
+      },
+      "qwen35_9b": {
+        "prefill_4k_med_tps": 1422.92,
+        "decode_m1_med_tps": 89.1,
+        "decode_mtp_k3_med_tps": 99.97
+      },
+      "qwen35_4b_cpu_avx512_vnni": {
+        "prefill_512_med_tps": 11.8,
+        "decode_m1_med_tps": 2.5,
+        "decode_mtp_k3_med_tps": 2.48,
+        "mtp_accept_pct": 84.62
+      },
+      "qwen4_35b_a3b_e8_strict_32": {
+        "tier_resolved": "FULL",
+        "decode_tps": 17.19,
+        "disk_reads": 0,
+        "toks_fnv64": "40ae7938e0899f19",
+        "all_steps_logits_fnv64": "f3aa265d25326926"
+      }
+    },
+    "nvidia_tesla_t4_16gb_sm75": {
+      "ctest": "47/47 PASS",
+      "build_warnings": 0,
+      "qwen4_35b_a3b_e8_strict_32": {
+        "tier_resolved": "GPU_RAM",
+        "vram_slots": 6787,
+        "decode_tps": 5.01,
+        "disk_reads": 0,
+        "toks_fnv64": "40ae7938e0899f19",
+        "all_steps_logits_fnv64": "f3aa265d25326926"
+      }
+    }
+  },
+  "cross_silicon_parity": {
+    "qwen4_e8_33_steps_0ulp_a40_eq_4090_eq_t4": true,
+    "qwen4_e8_shared_toks_fnv64": "40ae7938e0899f19",
+    "qwen4_e8_shared_all_steps_logits_fnv64": "f3aa265d25326926",
+    "hermes_gqa_v3_cuda_0ulp_t4_eq_a40_eq_4090": true,
+    "hermes_gqa_v3_metal_vs_cpu_rel_l2": 2.33864407e-07
+  },
+  "deferred_checks": [
+    "Standalone RTX 3060 12 GB + 32 GB RAM consumer PC verification for Qwen4 GPU_RAM tier and 2 sanitizer sub-probes (timed out on A40 without SPH_SKIP_V19_BENCH=1)."
+  ],
+  "license": "Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use."
+}
