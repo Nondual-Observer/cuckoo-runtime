@@ -2225,7 +2225,7 @@ class CuckooModel:
         *,
         max_tokens: int = 256,
         backend: str = "auto",
-        kv_codec: str = "auto",
+        kv_codec: str = "fp16",
         greedy: bool = False,
         temperature: Optional[float] = None,
         threads: int = 0,
