@@ -33,6 +33,8 @@
 #   CUCKOO_LIB_PATH         Optional pre-installed path to libsph_shared.{so,dylib}
 #   CUCKOO_SERVER_PY        Optional path to serve_cuckoo.py (auto-located)
 #   CUCKOO_CTX              Context capacity per slot (default: 262144)
+#   CUCKOO_PARALLEL         Independent session/prefix-cache slots (default: 1)
+#   CUCKOO_SSE_KEEPALIVE_S  SSE ': keep-alive' interval while queued/prefilling (default: 15, 0 = off)
 #   CUCKOO_KV_CODEC         Live KV-cache codec: turbo (4-bit spherical, default) | q8 | fp16 | fp32
 #   CUCKOO_BACKEND          Compute backend: auto | cuda | metal | cpu (default: auto)
 #   CUCKOO_MTP              MTP speculative decoding: off (min VRAM @ 262K, default) | auto | on
@@ -41,6 +43,7 @@
 #   CUCKOO_LOOP_GUARD       Observer Loop Guard v2: active (default) | dry-run | off
 #   CUCKOO_SAMPLING         Optional sampling CLI overrides (default: model .sph D-15 execution passport)
 #   CUCKOO_ARGS             Extra CLI flags passed directly to serve_cuckoo.py
+#   CUCKOO_PREBENCH_ARGS    Optional scripts/bench_openai.py args (words separated by '|') run before benchmark
 #   CUCKOO_ALIAS            Model ID advertised on /v1/models (default: derived from repo/file)
 #   CUCKOO_MEMORY_ONLY      Set to 1 to print JSON memory passport at CUCKOO_CTX and exit 0
 #   CUCKOO_SERVE_ONLY       Set to 1 to run server in foreground without invoking harbor benchmark
@@ -62,6 +65,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PORT="${CUCKOO_PORT:-8080}"
 CTX="${CUCKOO_CTX:-262144}"
+PARALLEL="${CUCKOO_PARALLEL:-1}"
+SSE_KEEPALIVE_S="${CUCKOO_SSE_KEEPALIVE_S:-15}"
 KV_CODEC="${CUCKOO_KV_CODEC:-turbo}"
 BACKEND="${CUCKOO_BACKEND:-auto}"
 MTP_MODE="${CUCKOO_MTP:-off}"
@@ -321,12 +326,14 @@ else
 fi
 echo "Cuckoo shared library: $LIB_PATH"
 
-# Locate `serve_cuckoo.py`
+# Locate `serve_cuckoo.py` (prefer local repo / installed cuckoo-engine package before release tarball)
 SERVER_PY="${CUCKOO_SERVER_PY:-}"
 if [[ -z "$SERVER_PY" ]]; then
+  PKG_SERVER_PY="$(python3 -c 'import importlib.util; s = importlib.util.find_spec("serve_cuckoo"); print(s.origin or "") if s else None' 2>/dev/null || true)"
   for cand in \
     "$REPO_ROOT/python/serve_cuckoo.py" \
     "$SCRIPT_DIR/serve_cuckoo.py" \
+    "$PKG_SERVER_PY" \
     "${extract_dir:+${extract_dir}/python/serve_cuckoo.py}" \
     "$(cd "$LIB_DIR/.." 2>/dev/null && pwd)/python/serve_cuckoo.py"; do
     if [[ -n "$cand" && -f "$cand" ]]; then
@@ -444,6 +451,8 @@ SERVER_ARGS=(
   --alias "$ALIAS"
   --backend "$BACKEND"
   --max-seq "$CTX"
+  --parallel "$PARALLEL"
+  --sse-keepalive-s "$SSE_KEEPALIVE_S"
   --kv-codec "$KV_CODEC"
   --mtp "$MTP_MODE"
   --sphota "$SPHOTA_MODE"
@@ -488,6 +497,25 @@ rm -f "$HEALTHY_MARKER"
 supervise_server &
 SERVER_PID=$!
 
+VRAM_LOG=/tmp/cuckoo-vram.csv
+VRAM_PID=""
+if command -v nvidia-smi >/dev/null 2>&1; then
+  : >"$VRAM_LOG"
+  ( set +e; while true; do nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null \
+      | sed "s/^/$(date +%s), /" >>"$VRAM_LOG"; sleep 10; done ) &
+  VRAM_PID=$!
+fi
+vram_peak() {
+  [[ -s "$VRAM_LOG" ]] || return 0
+  python3 - "$VRAM_LOG" <<'PY' || true
+import sys
+rows = [[float(x) for x in l.split(",")] for l in open(sys.argv[1]) if l.count(",") == 2]
+if rows:
+    peak = max(rows, key=lambda r: r[1])
+    print(f"CUCKOO VRAM peak {peak[1] / 1024:.2f} GiB of {peak[2] / 1024:.1f} GiB ({len(rows)} samples)")
+PY
+}
+
 cleanup() {
   local cpid=""
   [[ -f "$CHILD_PID_FILE" ]] && cpid="$(cat "$CHILD_PID_FILE" 2>/dev/null || true)"
@@ -495,10 +523,13 @@ cleanup() {
     kill -TERM "$cpid" 2>/dev/null || true
   fi
   kill -TERM "$SERVER_PID" 2>/dev/null || true
+  if [[ -n "${VRAM_PID:-}" ]]; then
+    kill -TERM "$VRAM_PID" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
 
-echo "Waiting for cuckoo-server (pid $SERVER_PID, ctx=$CTX, kv_codec=$KV_CODEC, mtp=$MTP_MODE)..."
+echo "Waiting for cuckoo-server (pid $SERVER_PID, parallel=$PARALLEL, ctx=$CTX, kv_codec=$KV_CODEC, mtp=$MTP_MODE)..."
 for _ in $(seq 1 360); do
   if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null; then
     break
@@ -521,6 +552,15 @@ touch "$HEALTHY_MARKER"
 head -20 "$LOG" || true
 echo "=== Cuckoo Live Memory Passport (GET /v1/memory) ==="
 curl -sf "http://127.0.0.1:${PORT}/v1/memory" | python3 -m json.tool || true
+vram_peak
+
+if [[ -n "${CUCKOO_PREBENCH_ARGS:-}" && -f "$REPO_ROOT/scripts/bench_openai.py" ]]; then
+  echo "--- bench_openai.py before the benchmark: $CUCKOO_PREBENCH_ARGS ---"
+  # shellcheck disable=SC2046
+  timeout 2h python3 "$REPO_ROOT/scripts/bench_openai.py" --chat --model "$ALIAS" --url "http://127.0.0.1:${PORT}" \
+    $(tr '|' ' ' <<<"$CUCKOO_PREBENCH_ARGS") || echo "bench_openai.py failed (exit $?); running the benchmark anyway"
+  vram_peak
+fi
 
 # Optional serve-only foreground mode for local / manual sessions
 if [[ "${CUCKOO_SERVE_ONLY:-0}" == 1 ]]; then
@@ -569,4 +609,5 @@ echo "--- cuckoo-server log (tail) ---"
 grep -c "CUCKOO_SERVER_RESTART" "$LOG" | sed 's/^/cuckoo-server restarts: /' || true
 grep -iE "error|fail|out of memory" "$LOG" | tail -20 || true
 tail -10 "$LOG" || true
+vram_peak
 exit "$status"

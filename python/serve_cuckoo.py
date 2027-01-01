@@ -73,9 +73,10 @@ except ImportError:
     _jinja2 = None
 
 
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.3.0"
 DEFAULT_MAX_SEQ = 262144
 DEFAULT_PREFILL_CHUNK = 2048
+DEFAULT_SSE_KEEPALIVE_S = 15.0
 
 
 # =========================================================================== #
@@ -376,7 +377,7 @@ _QWEN38_EFFORT_INSTRUCTIONS: Dict[str, str] = {
         "correctness, consistency, and clarity in the final answer."
     ),
     "high": (
-        "Reasoning effort is set to xhigh. Please think carefully through the task, "
+        "Reasoning effort is set to high. Please think carefully through the task, "
         "validate key assumptions, consider plausible alternatives, and prioritize "
         "correctness, consistency, and clarity in the final answer."
     ),
@@ -516,6 +517,7 @@ def resolve_thinking_config(
     *,
     default_enable_thinking: bool = True,
     template_family: str = "qwen35",
+    default_preserve_thinking: Optional[bool] = None,
 ) -> Tuple[bool, Optional[str], bool]:
     """
     Determine `(enable_thinking, reasoning_effort, preserve_thinking)` from an OpenAI request.
@@ -538,11 +540,19 @@ def resolve_thinking_config(
         else:
             effort = eff
 
-    preserve_thinking = template_family == "qwen38"
-    if "preserve_thinking" in ctk and isinstance(ctk["preserve_thinking"], bool):
-        preserve_thinking = ctk["preserve_thinking"]
-    elif "preserve_thinking" in req and isinstance(req["preserve_thinking"], bool):
-        preserve_thinking = req["preserve_thinking"]
+    # Official Qwen3.5 chat_template.jinja keeps thinking only for the current tool loop
+    # (`last-turn`) and has no `preserve_thinking` switch unless opted in via --preserve-thinking.
+    # Qwen3.8 / Qwen4 keep earlier turns' reasoning by default (`keep`) and honor per-request kwargs.
+    if default_preserve_thinking is not None:
+        preserve_thinking = bool(default_preserve_thinking)
+    else:
+        preserve_thinking = template_family == "qwen38"
+
+    if template_family != "qwen35" or default_preserve_thinking is True:
+        if "preserve_thinking" in ctk and isinstance(ctk["preserve_thinking"], bool):
+            preserve_thinking = ctk["preserve_thinking"]
+        elif "preserve_thinking" in req and isinstance(req["preserve_thinking"], bool):
+            preserve_thinking = req["preserve_thinking"]
 
     return enable_thinking, effort, preserve_thinking
 
@@ -674,6 +684,8 @@ def render_chat_template(
         elif role == "assistant":
             reasoning = ""
             raw_rc = m.get("reasoning_content")
+            if raw_rc is None:
+                raw_rc = m.get("reasoning")
             if isinstance(raw_rc, str):
                 reasoning = raw_rc.strip()
             elif "</think>" in content:
@@ -1317,11 +1329,31 @@ class ServerMetrics:
         self.requests_aborted = 0
         self.prefix_cache_hits_total = 0
         self.prefix_cache_tokens_saved_total = 0
+        self._guard_triggers_total = 0
+        self._draft_accepted_total = 0
+        self._draft_verified_total = 0
+        self._draft_steps_total = 0
+        self._has_spec_stats = False
 
     def begin_request(self) -> None:
         with self._lock:
             self.requests_total += 1
             self.requests_processing += 1
+
+    def update_runtime_counters(
+        self,
+        *,
+        guard_triggers: int,
+        draft_accepted: int,
+        draft_verified: int,
+        draft_steps: int,
+    ) -> None:
+        with self._lock:
+            self._guard_triggers_total = int(guard_triggers)
+            self._draft_accepted_total = int(draft_accepted)
+            self._draft_verified_total = int(draft_verified)
+            self._draft_steps_total = int(draft_steps)
+            self._has_spec_stats = True
 
     def end_request(
         self,
@@ -1345,8 +1377,13 @@ class ServerMetrics:
             if aborted:
                 self.requests_aborted += 1
 
-    def render_prometheus(self, spec_stats: Optional[ce.SphSpecStatsV12b], guard_triggers: int) -> str:
+    def render_prometheus(
+        self,
+        spec_stats: Optional[ce.SphSpecStatsV12b] = None,
+        guard_triggers: Optional[int] = None,
+    ) -> str:
         with self._lock:
+            eff_guard = self._guard_triggers_total if guard_triggers is None else int(guard_triggers)
             lines = [
                 "# TYPE cuckoo:prompt_tokens_total counter",
                 f"cuckoo:prompt_tokens_total {self.prompt_tokens_total}",
@@ -1367,7 +1404,7 @@ class ServerMetrics:
                 "# TYPE cuckoo:prefix_cache_tokens_saved_total counter",
                 f"cuckoo:prefix_cache_tokens_saved_total {self.prefix_cache_tokens_saved_total}",
                 "# TYPE cuckoo:loop_guard_triggers_total counter",
-                f"cuckoo:loop_guard_triggers_total {int(guard_triggers)}",
+                f"cuckoo:loop_guard_triggers_total {eff_guard}",
             ]
             if spec_stats is not None:
                 lines.extend(
@@ -1377,7 +1414,25 @@ class ServerMetrics:
                         f"cuckoo:draft_steps_total {int(spec_stats.draft_steps)}",
                     ]
                 )
+            elif self._has_spec_stats:
+                lines.extend(
+                    [
+                        f"cuckoo:draft_accepted_tokens_total {self._draft_accepted_total}",
+                        f"cuckoo:draft_verified_tokens_total {self._draft_verified_total}",
+                        f"cuckoo:draft_steps_total {self._draft_steps_total}",
+                    ]
+                )
         return "\n".join(lines) + "\n"
+
+
+@dataclass
+class _SessionSlot:
+    slot_id: int
+    session: ce.CuckooSession
+    cp_enabled: bool
+    cp_tokens: List[int] = field(default_factory=list)
+    dirty: bool = False
+    last_used: float = 0.0
 
 
 @dataclass
@@ -1404,7 +1459,7 @@ class CuckooEngineServer:
         # Auto-detect template family if requested
         if args.template_family == "auto":
             low = self.model_path.name.lower()
-            if "qwen38" in low or "qwen3.8" in low or "qwen3_8" in low:
+            if any(k in low for k in ("qwen38", "qwen3.8", "qwen3_8", "qwen4", "qwen-4")):
                 self.template_family = "qwen38"
             elif "qwen" in low:
                 self.template_family = "qwen35"
@@ -1417,12 +1472,15 @@ class CuckooEngineServer:
         if args.chat_template_file:
             if _jinja2 is None:
                 raise RuntimeError("--chat-template-file requires jinja2 installed")
+            from datetime import datetime
+
             tpl_src = Path(args.chat_template_file).read_text(encoding="utf-8")
             env = _jinja2.Environment(
                 autoescape=False,
                 extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols"],
             )
             env.globals["raise_exception"] = lambda msg: (_ for _ in ()).throw(ValueError(msg))
+            env.globals["strftime_now"] = lambda fmt: datetime.now().astimezone().strftime(fmt)
             self.custom_jinja_template = env.from_string(tpl_src)
 
         self.model = ce.CuckooModel(
@@ -1436,7 +1494,7 @@ class CuckooEngineServer:
             model_path=self.model_path,
         )
 
-        # Auto-select FlashDecoding-M-safe batch tile size for libsph_shared v0.2.0:
+        # Auto-select FlashDecoding-M-safe batch tile size for libsph_shared v0.2.0+:
         # splitk_scratch holds 64 split-slots -> Metal requires split_k >= 2 (<= 32),
         # CUDA activates FlashDecoding-M at split_k >= 1 (<= 64).
         eff_bcap = int(args.max_batch_tokens)
@@ -1446,35 +1504,61 @@ class CuckooEngineServer:
             else:
                 eff_bcap = 64
 
-        self.session = self.model.create_session(
-            backend=args.backend,
-            max_seq=args.max_seq,
-            max_batch_tokens=eff_bcap,
-            threads=args.threads,
-            seed=args.seed,
-            guard_mode=args.loop_guard,
-            compute="strict_fp32" if args.strict_fp32 else "turbo",
-            host_embed=args.host_embed,
-            cuda_graph=not args.no_cuda_graph,
-            mtp=args.mtp,
-            sphota=args.sphota,
-            draft_len=args.draft_len,
-            kv_codec=args.kv_codec,
-            sparse_cat0=args.sparse_cat0,
-            sparse_topk=args.sparse_topk,
-            sparse_local=args.sparse_local,
-            sparse_sink=args.sparse_sink,
-            greedy=args.greedy,
-            temperature=args.temp,
-            top_p=args.top_p,
-            top_k=args.top_k,
-            presence_penalty=args.presence_penalty,
-            repeat_penalty=args.repeat_penalty,
-            prefix_checkpoint=not args.no_prefix_cache,
-            penalty_window=args.penalty_window,
-            vram_budget_mb=args.vram_budget_mb,
-            ram_budget_mb=args.ram_budget_mb,
+        self.parallel = max(1, int(getattr(args, "parallel", 1)))
+        self.sse_keepalive_s = max(0.0, float(getattr(args, "sse_keepalive_s", DEFAULT_SSE_KEEPALIVE_S)))
+        self.default_preserve_thinking: Optional[bool] = (
+            True if bool(getattr(args, "preserve_thinking", False)) else None
         )
+
+        self._slots: List[_SessionSlot] = []
+        try:
+            for slot_idx in range(self.parallel):
+                sess = self.model.create_session(
+                    backend=args.backend,
+                    max_seq=args.max_seq,
+                    max_batch_tokens=eff_bcap,
+                    threads=args.threads,
+                    seed=int(args.seed) + slot_idx,
+                    guard_mode=args.loop_guard,
+                    compute="strict_fp32" if args.strict_fp32 else "turbo",
+                    host_embed=args.host_embed,
+                    cuda_graph=not args.no_cuda_graph,
+                    mtp=args.mtp,
+                    sphota=args.sphota,
+                    draft_len=args.draft_len,
+                    kv_codec=args.kv_codec,
+                    sparse_cat0=args.sparse_cat0,
+                    sparse_topk=args.sparse_topk,
+                    sparse_local=args.sparse_local,
+                    sparse_sink=args.sparse_sink,
+                    greedy=args.greedy,
+                    temperature=args.temp,
+                    top_p=args.top_p,
+                    top_k=args.top_k,
+                    presence_penalty=args.presence_penalty,
+                    repeat_penalty=args.repeat_penalty,
+                    prefix_checkpoint=not args.no_prefix_cache,
+                    penalty_window=args.penalty_window,
+                    vram_budget_mb=args.vram_budget_mb,
+                    ram_budget_mb=args.ram_budget_mb,
+                )
+                self._slots.append(
+                    _SessionSlot(
+                        slot_id=slot_idx,
+                        session=sess,
+                        cp_enabled=bool(sess.checkpoint_info.checkpoint_enabled),
+                    )
+                )
+        except Exception:
+            for sl in self._slots:
+                try:
+                    sl.session.close()
+                except Exception:
+                    pass
+            self._slots.clear()
+            raise
+
+        self.session = self._slots[0].session
 
         self.vocab_size = self.model.vocab_size
         self.eos_ids: Set[int] = set(self.session.resolve_eos_ids())
@@ -1485,6 +1569,7 @@ class CuckooEngineServer:
 
         self.effective_cfg = self.session.effective_config()
         self.mem_passport = self.session.memory_passport(runtime_overhead_gb=args.runtime_overhead_gb)
+        self.mem_passport["parallel_slots"] = self.parallel
         self.max_seq = int(self.effective_cfg["max_seq"])
         self.passport = self.model.passport
         self.policy = self.session.policy
@@ -1500,14 +1585,37 @@ class CuckooEngineServer:
 
         self._logits_buf = (ctypes.c_float * self.vocab_size)()
         self._lock = threading.Lock()
-        self._cp_enabled = bool(self.session.checkpoint_info.checkpoint_enabled)
-        self._cp_tokens: List[int] = []
-        self._session_dirty = False
+        self._cp_enabled = bool(self._slots[0].cp_enabled)
         self.metrics = ServerMetrics()
+        self._refresh_runtime_metrics_locked()
+
+    def _refresh_runtime_metrics_locked(self) -> None:
+        gt = 0
+        da = 0
+        dv = 0
+        ds = 0
+        for sl in self._slots:
+            sp = sl.session.spec_stats
+            pol = sl.session.policy
+            gt += int(pol.guard_triggers)
+            da += int(sp.accepted_tokens)
+            dv += int(sp.verified_tokens)
+            ds += int(sp.draft_steps)
+        self.metrics.update_runtime_counters(
+            guard_triggers=gt,
+            draft_accepted=da,
+            draft_verified=dv,
+            draft_steps=ds,
+        )
 
     def close(self) -> None:
         with self._lock:
-            self.session.close()
+            for sl in self._slots:
+                try:
+                    sl.session.close()
+                except Exception:
+                    pass
+            self._slots.clear()
             self.model.close()
 
     def _can_use_native_sampler(self, sp: SamplingParams) -> bool:
@@ -1528,8 +1636,39 @@ class CuckooEngineServer:
             return False
         return True
 
+    def _select_slot_locked(self, prompt_ids: Sequence[int]) -> _SessionSlot:
+        """Pick the slot with the longest exact v15 checkpoint prefix match, else LRU."""
+        if len(self._slots) == 1:
+            sl = self._slots[0]
+            sl.last_used = time.monotonic()
+            return sl
+
+        n = len(prompt_ids)
+        best_match_slot: Optional[_SessionSlot] = None
+        best_match_len = 0
+        for sl in self._slots:
+            cp_len = len(sl.cp_tokens)
+            if sl.cp_enabled and cp_len > 0 and n > cp_len:
+                if list(prompt_ids[:cp_len]) == sl.cp_tokens:
+                    if cp_len > best_match_len or (
+                        cp_len == best_match_len
+                        and best_match_slot is not None
+                        and sl.last_used > best_match_slot.last_used
+                    ):
+                        best_match_len = cp_len
+                        best_match_slot = sl
+
+        if best_match_slot is not None:
+            chosen = best_match_slot
+        else:
+            # Prefer unused slots first, then least recently used
+            chosen = min(self._slots, key=lambda s: (1 if s.dirty else 0, s.last_used))
+        chosen.last_used = time.monotonic()
+        return chosen
+
     def _eval_chunks_cancellable(
         self,
+        slot: _SessionSlot,
         tokens: Sequence[int],
         is_cancelled: Callable[[], bool],
     ) -> bool:
@@ -1540,77 +1679,78 @@ class CuckooEngineServer:
             if is_cancelled():
                 return False
             end = min(n, pos + self.prefill_chunk)
-            self.session.eval_tokens_into(tokens[pos:end], self._logits_buf)
+            slot.session.eval_tokens_into(tokens[pos:end], self._logits_buf)
             pos = end
         return True
 
     def _prefill_with_prefix_cache(
         self,
+        slot: _SessionSlot,
         prompt_ids: Sequence[int],
         is_cancelled: Callable[[], bool],
     ) -> Tuple[int, bool]:
         """
-        Prefill `prompt_ids` into `self.session`, exploiting `v15` prefix checkpoint when valid.
+        Prefill `prompt_ids` into `slot.session`, exploiting `v15` prefix checkpoint when valid.
         Returns `(cached_tokens_reused, ok_not_cancelled)`.
         """
         n = len(prompt_ids)
-        cp_len = len(self._cp_tokens)
+        cp_len = len(slot.cp_tokens)
         can_reuse = (
-            self._cp_enabled
+            slot.cp_enabled
             and cp_len > 0
             and n > cp_len
-            and list(prompt_ids[:cp_len]) == self._cp_tokens
+            and list(prompt_ids[:cp_len]) == slot.cp_tokens
         )
 
         if can_reuse:
             try:
-                self.session.truncate_kv(cp_len)
+                slot.session.truncate_kv(cp_len)
             except ce.CuckooError:
-                self._cp_tokens = []
+                slot.cp_tokens = []
                 can_reuse = False
 
         if can_reuse:
             cached = cp_len
             delta_prefix = prompt_ids[cp_len : n - 1]
             if delta_prefix:
-                if not self._eval_chunks_cancellable(delta_prefix, is_cancelled):
+                if not self._eval_chunks_cancellable(slot, delta_prefix, is_cancelled):
                     return cached, False
                 try:
-                    pos = self.session.save_prefix_checkpoint()
+                    pos = slot.session.save_prefix_checkpoint()
                     if pos == n - 1:
-                        self._cp_tokens = list(prompt_ids[: n - 1])
+                        slot.cp_tokens = list(prompt_ids[: n - 1])
                 except ce.CuckooError:
                     pass
             if is_cancelled():
                 return cached, False
-            self.session.eval_tokens_into(prompt_ids[n - 1 : n], self._logits_buf)
+            slot.session.eval_tokens_into(prompt_ids[n - 1 : n], self._logits_buf)
             return cached, True
 
         # Cold prefill
-        if self._session_dirty:
-            self.session.reset()
-        self._cp_tokens = []
-        self._session_dirty = True
+        if slot.dirty:
+            slot.session.reset()
+        slot.cp_tokens = []
+        slot.dirty = True
         if n == 1:
             if is_cancelled():
                 return 0, False
-            self.session.eval_tokens_into(prompt_ids, self._logits_buf)
+            slot.session.eval_tokens_into(prompt_ids, self._logits_buf)
             return 0, True
 
-        if not self._eval_chunks_cancellable(prompt_ids[: n - 1], is_cancelled):
+        if not self._eval_chunks_cancellable(slot, prompt_ids[: n - 1], is_cancelled):
             return 0, False
 
-        if self._cp_enabled:
+        if slot.cp_enabled:
             try:
-                pos = self.session.save_prefix_checkpoint()
+                pos = slot.session.save_prefix_checkpoint()
                 if pos == n - 1:
-                    self._cp_tokens = list(prompt_ids[: n - 1])
+                    slot.cp_tokens = list(prompt_ids[: n - 1])
             except ce.CuckooError:
-                self._cp_tokens = []
+                slot.cp_tokens = []
 
         if is_cancelled():
             return 0, False
-        self.session.eval_tokens_into(prompt_ids[n - 1 : n], self._logits_buf)
+        slot.session.eval_tokens_into(prompt_ids[n - 1 : n], self._logits_buf)
         return 0, True
 
     def generate_tokens(
@@ -1623,8 +1763,9 @@ class CuckooEngineServer:
         on_token: Callable[[int], bool],
     ) -> GenerationStats:
         """
-        Serialize session access, prefill `prompt_ids`, and stream generated token IDs
-        to `on_token(tid) -> continue_bool`. Guarantees zero KV/slot leaks on abort or error.
+        Serialize GPU access across the prefix-affinity slot pool, prefill `prompt_ids`,
+        and stream generated token IDs to `on_token(tid) -> continue_bool`.
+        Guarantees zero KV/slot leaks on abort or error, and cancels promptly while queued.
         """
         if not prompt_ids:
             raise ValueError("Prompt tokenized to 0 tokens")
@@ -1638,167 +1779,199 @@ class CuckooEngineServer:
         use_native = self._can_use_native_sampler(sampling)
         self.metrics.begin_request()
 
+        # Cancellable lock acquisition: if a queued client disconnects, abort before touching GPU
+        acquired = False
+        while not acquired:
+            if is_cancelled():
+                self.metrics.end_request(
+                    prompt_tokens=prompt_len,
+                    completion_tokens=0,
+                    prompt_sec=0.0,
+                    decode_sec=0.0,
+                    cached_tokens=0,
+                    aborted=True,
+                )
+                return GenerationStats(
+                    prompt_tokens=prompt_len,
+                    cached_tokens=0,
+                    completion_tokens=0,
+                    finish_reason="stop",
+                    prompt_sec=0.0,
+                    decode_sec=0.0,
+                    used_native_sampler=use_native,
+                    aborted=True,
+                )
+            acquired = self._lock.acquire(timeout=0.5)
+
         cached_tokens = 0
         completion_tokens = 0
         finish_reason = "stop"
         prompt_sec = 0.0
         decode_sec = 0.0
         aborted = False
+        slot: Optional[_SessionSlot] = None
 
-        with self._lock:
-            try:
-                t_pre0 = time.perf_counter()
-                cached_tokens, ok = self._prefill_with_prefix_cache(prompt_ids, is_cancelled)
-                prompt_sec = time.perf_counter() - t_pre0
-                if not ok:
-                    aborted = True
-                    self.session.reset()
-                    self._cp_tokens = []
-                    self._session_dirty = False
-                    return GenerationStats(
-                        prompt_tokens=prompt_len,
-                        cached_tokens=cached_tokens,
-                        completion_tokens=0,
-                        finish_reason="stop",
-                        prompt_sec=prompt_sec,
-                        decode_sec=0.0,
-                        used_native_sampler=use_native,
-                        aborted=True,
-                    )
-
-                t_dec0 = time.perf_counter()
-                sp_stats = self.session.spec_stats
-                use_spec = use_native and bool(sp_stats.mtp_active or sp_stats.sphota_active)
-
-                # Effective custom sampling values (filled from session defaults when omitted)
-                eff_sp = SamplingParams(
-                    temperature=self.default_temp if sampling.temperature is None else sampling.temperature,
-                    top_p=self.default_top_p if sampling.top_p is None else sampling.top_p,
-                    top_k=self.default_top_k if sampling.top_k is None else sampling.top_k,
-                    min_p=sampling.min_p,
-                    presence_penalty=self.default_pp if sampling.presence_penalty is None else sampling.presence_penalty,
-                    frequency_penalty=sampling.frequency_penalty,
-                    repeat_penalty=self.default_rp if sampling.repeat_penalty is None else sampling.repeat_penalty,
-                    seed=sampling.seed,
-                    ignore_eos=sampling.ignore_eos,
+        try:
+            slot = self._select_slot_locked(prompt_ids)
+            sess = slot.session
+            t_pre0 = time.perf_counter()
+            cached_tokens, ok = self._prefill_with_prefix_cache(slot, prompt_ids, is_cancelled)
+            prompt_sec = time.perf_counter() - t_pre0
+            if not ok:
+                aborted = True
+                sess.reset()
+                slot.cp_tokens = []
+                slot.dirty = False
+                return GenerationStats(
+                    prompt_tokens=prompt_len,
+                    cached_tokens=cached_tokens,
+                    completion_tokens=0,
+                    finish_reason="stop",
+                    prompt_sec=prompt_sec,
+                    decode_sec=0.0,
+                    used_native_sampler=use_native,
+                    aborted=True,
                 )
-                rng = random.Random(
-                    sampling.seed if sampling.seed is not None else random.SystemRandom().randint(0, (1 << 63) - 1)
+
+            t_dec0 = time.perf_counter()
+            sp_stats = sess.spec_stats
+            use_spec = use_native and bool(sp_stats.mtp_active or sp_stats.sphota_active)
+
+            # Effective custom sampling values (filled from session defaults when omitted)
+            eff_sp = SamplingParams(
+                temperature=self.default_temp if sampling.temperature is None else sampling.temperature,
+                top_p=self.default_top_p if sampling.top_p is None else sampling.top_p,
+                top_k=self.default_top_k if sampling.top_k is None else sampling.top_k,
+                min_p=sampling.min_p,
+                presence_penalty=self.default_pp if sampling.presence_penalty is None else sampling.presence_penalty,
+                frequency_penalty=sampling.frequency_penalty,
+                repeat_penalty=self.default_rp if sampling.repeat_penalty is None else sampling.repeat_penalty,
+                seed=sampling.seed,
+                ignore_eos=sampling.ignore_eos,
+            )
+            rng = random.Random(
+                sampling.seed if sampling.seed is not None else random.SystemRandom().randint(0, (1 << 63) - 1)
+            )
+            seen_counts: Dict[int, int] = {}
+            ban_ids = self.eos_ids if sampling.ignore_eos else None
+
+            # First token from prefill logits
+            if use_native:
+                tid, _ = sess.sample_next_from(self._logits_buf)
+            else:
+                tid = sample_token_from_logits(
+                    self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
                 )
-                seen_counts: Dict[int, int] = {}
-                ban_ids = self.eos_ids if sampling.ignore_eos else None
 
-                # First token from prefill logits
-                if use_native:
-                    tid, _ = self.session.sample_next_from(self._logits_buf)
-                else:
-                    tid = sample_token_from_logits(
-                        self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
-                    )
+            if (not sampling.ignore_eos) and (tid in self.eos_ids):
+                decode_sec = time.perf_counter() - t_dec0
+                finish_reason = "stop"
+            else:
+                completion_tokens += 1
+                seen_counts[tid] = seen_counts.get(tid, 0) + 1
+                keep_going = on_token(tid)
+                last_tid = tid
 
-                if (not sampling.ignore_eos) and (tid in self.eos_ids):
-                    decode_sec = time.perf_counter() - t_dec0
+                if not keep_going:
+                    aborted = is_cancelled()
                     finish_reason = "stop"
-                else:
-                    completion_tokens += 1
-                    seen_counts[tid] = seen_counts.get(tid, 0) + 1
-                    keep_going = on_token(tid)
-                    last_tid = tid
-
-                    if not keep_going:
-                        aborted = is_cancelled()
-                        finish_reason = "stop"
-                    elif completion_tokens >= eff_max:
-                        finish_reason = "length"
-                    elif use_spec:
-                        while completion_tokens < eff_max:
-                            if is_cancelled():
-                                aborted = True
-                                break
-                            committed, eos_hit, _ = self.session.spec_step(last_tid)
-                            if not committed:
-                                break
-                            stopped = False
-                            for ctid in committed:
-                                if (not sampling.ignore_eos) and (ctid in self.eos_ids):
-                                    finish_reason = "stop"
-                                    stopped = True
-                                    break
-                                completion_tokens += 1
-                                last_tid = ctid
-                                if not on_token(ctid):
-                                    aborted = is_cancelled()
-                                    finish_reason = "stop"
-                                    stopped = True
-                                    break
-                                if completion_tokens >= eff_max:
-                                    finish_reason = "length"
-                                    stopped = True
-                                    break
-                            if stopped or eos_hit:
-                                break
-                    else:
-                        one = [0]
-                        while completion_tokens < eff_max:
-                            if is_cancelled():
-                                aborted = True
-                                break
-                            one[0] = last_tid
-                            self.session.eval_tokens_into(one, self._logits_buf)
-                            if use_native:
-                                tid, _ = self.session.sample_next_from(self._logits_buf)
-                            else:
-                                tid = sample_token_from_logits(
-                                    self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
-                                )
-                            if (not sampling.ignore_eos) and (tid in self.eos_ids):
+                elif completion_tokens >= eff_max:
+                    finish_reason = "length"
+                elif use_spec:
+                    while completion_tokens < eff_max:
+                        if is_cancelled():
+                            aborted = True
+                            break
+                        committed, eos_hit, _ = sess.spec_step(last_tid)
+                        if not committed:
+                            break
+                        stopped = False
+                        for ctid in committed:
+                            if (not sampling.ignore_eos) and (ctid in self.eos_ids):
                                 finish_reason = "stop"
+                                stopped = True
                                 break
                             completion_tokens += 1
-                            seen_counts[tid] = seen_counts.get(tid, 0) + 1
-                            last_tid = tid
-                            if not on_token(tid):
+                            last_tid = ctid
+                            if not on_token(ctid):
                                 aborted = is_cancelled()
                                 finish_reason = "stop"
+                                stopped = True
                                 break
+                            if completion_tokens >= eff_max:
+                                finish_reason = "length"
+                                stopped = True
+                                break
+                        if stopped or eos_hit:
+                            break
+                else:
+                    one = [0]
+                    while completion_tokens < eff_max:
+                        if is_cancelled():
+                            aborted = True
+                            break
+                        one[0] = last_tid
+                        sess.eval_tokens_into(one, self._logits_buf)
+                        if use_native:
+                            tid, _ = sess.sample_next_from(self._logits_buf)
                         else:
-                            finish_reason = "length"
+                            tid = sample_token_from_logits(
+                                self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
+                            )
+                        if (not sampling.ignore_eos) and (tid in self.eos_ids):
+                            finish_reason = "stop"
+                            break
+                        completion_tokens += 1
+                        seen_counts[tid] = seen_counts.get(tid, 0) + 1
+                        last_tid = tid
+                        if not on_token(tid):
+                            aborted = is_cancelled()
+                            finish_reason = "stop"
+                            break
+                    else:
+                        finish_reason = "length"
 
-                    decode_sec = time.perf_counter() - t_dec0
-            except Exception:
-                # Guarantee zero leaked/corrupted session KV/GDN state on any failure
-                aborted = True
+                decode_sec = time.perf_counter() - t_dec0
+        except Exception:
+            # Guarantee zero leaked/corrupted session KV/GDN state on any failure
+            aborted = True
+            if slot is not None:
                 try:
-                    self.session.reset()
-                    self._session_dirty = False
+                    slot.session.reset()
+                    slot.dirty = False
                 except Exception:
                     pass
-                self._cp_tokens = []
-                raise
-            finally:
-                # On abort/disconnect, reset active session state (checkpoint preserved if untouched, or clean reset)
-                if aborted:
+                slot.cp_tokens = []
+            raise
+        finally:
+            # On abort/disconnect, reset active slot cleanly (preserving checkpoint if valid)
+            if aborted and slot is not None:
+                try:
+                    if slot.cp_enabled and slot.cp_tokens:
+                        slot.session.truncate_kv(len(slot.cp_tokens))
+                    else:
+                        slot.session.reset()
+                        slot.dirty = False
+                except Exception:
+                    slot.cp_tokens = []
                     try:
-                        if self._cp_enabled and self._cp_tokens:
-                            self.session.truncate_kv(len(self._cp_tokens))
-                        else:
-                            self.session.reset()
-                            self._session_dirty = False
+                        slot.session.reset()
+                        slot.dirty = False
                     except Exception:
-                        self._cp_tokens = []
-                        try:
-                            self.session.reset()
-                            self._session_dirty = False
-                        except Exception:
-                            pass
-                self.metrics.end_request(
-                    prompt_tokens=prompt_len,
-                    completion_tokens=completion_tokens,
-                    prompt_sec=prompt_sec,
-                    decode_sec=decode_sec,
-                    cached_tokens=cached_tokens,
-                    aborted=aborted,
-                )
+                        pass
+            try:
+                self._refresh_runtime_metrics_locked()
+            except Exception:
+                pass
+            self.metrics.end_request(
+                prompt_tokens=prompt_len,
+                completion_tokens=completion_tokens,
+                prompt_sec=prompt_sec,
+                decode_sec=decode_sec,
+                cached_tokens=cached_tokens,
+                aborted=aborted,
+            )
+            self._lock.release()
 
         return GenerationStats(
             prompt_tokens=prompt_len,
@@ -1847,6 +2020,63 @@ def _parse_sampling_params(body: Dict[str, Any]) -> SamplingParams:
         seed=_opt_int("seed"),
         ignore_eos=bool(body.get("ignore_eos") or body.get("ban_eos_token")),
     )
+
+
+class _SSEStream:
+    """Thread-safe SSE writer with periodic `: keep-alive` heartbeat while queued/prefilling."""
+
+    def __init__(self, wfile: Any, keepalive_s: float = DEFAULT_SSE_KEEPALIVE_S):
+        self._wfile = wfile
+        self._keepalive_s = max(0.0, float(keepalive_s))
+        self._write_lock = threading.Lock()
+        self._last_write = time.monotonic()
+        self._stop_evt = threading.Event()
+        self.disconnected = False
+        self._thread: Optional[threading.Thread] = None
+        if self._keepalive_s > 0.0:
+            self._thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
+            self._thread.start()
+
+    def _heartbeat_loop(self) -> None:
+        poll = min(1.0, max(0.05, self._keepalive_s / 2.0))
+        while not self._stop_evt.wait(poll):
+            now = time.monotonic()
+            if now - self._last_write < self._keepalive_s:
+                continue
+            with self._write_lock:
+                if self._stop_evt.is_set() or self.disconnected:
+                    return
+                if time.monotonic() - self._last_write < self._keepalive_s:
+                    continue
+                try:
+                    self._wfile.write(b": keep-alive\n\n")
+                    self._wfile.flush()
+                    self._last_write = time.monotonic()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    self.disconnected = True
+                    return
+
+    def send(self, payload: Union[Dict[str, Any], str]) -> bool:
+        with self._write_lock:
+            if self.disconnected:
+                return False
+            try:
+                if isinstance(payload, str):
+                    line = f"data: {payload}\n\n".encode("utf-8")
+                else:
+                    line = ("data: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8")
+                self._wfile.write(line)
+                self._wfile.flush()
+                self._last_write = time.monotonic()
+                return True
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                self.disconnected = True
+                return False
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
 
 
 class CuckooHTTPServer(ThreadingHTTPServer):
@@ -1954,11 +2184,15 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "status": "ok",
+                    "version": SERVER_VERSION,
                     "model": eng.alias,
                     "arch": eng.effective_cfg.get("arch"),
                     "backend": eng.effective_cfg.get("backend"),
                     "max_seq": eng.max_seq,
+                    "parallel": eng.parallel,
                     "kv_codec": eng.effective_cfg.get("kv_codec"),
+                    "loop_guard": eng.args.loop_guard,
+                    "sse_keepalive_s": eng.sse_keepalive_s,
                     "min_vram_gb": eng.mem_passport.get("min_vram_gb"),
                     "requests_processing": eng.metrics.requests_processing,
                 },
@@ -1981,6 +2215,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                                 "arch": eng.effective_cfg.get("arch"),
                                 "backend": eng.effective_cfg.get("backend"),
                                 "kv_codec": eng.effective_cfg.get("kv_codec"),
+                                "parallel": eng.parallel,
                                 "min_vram_gb": eng.mem_passport.get("min_vram_gb"),
                             },
                         }
@@ -1994,10 +2229,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/metrics":
-            with eng._lock:
-                sp = eng.session.spec_stats
-                pol = eng.session.policy
-            txt = eng.metrics.render_prometheus(sp, int(pol.guard_triggers)).encode("utf-8")
+            txt = eng.metrics.render_prometheus().encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
             self.send_header("Content-Length", str(len(txt)))
@@ -2036,6 +2268,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                 body,
                 default_enable_thinking=not eng.args.no_think,
                 template_family=eng.template_family,
+                default_preserve_thinking=eng.default_preserve_thinking,
             )
             prompt, starts_in_think, _, _ = render_chat_template(
                 messages,
@@ -2079,6 +2312,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                 body,
                 default_enable_thinking=not eng.args.no_think,
                 template_family=eng.template_family,
+                default_preserve_thinking=eng.default_preserve_thinking,
             )
             prompt_text, starts_in_think, forced_fn, allow_tools = render_chat_template(
                 messages,
@@ -2140,17 +2374,17 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
 
         if stream:
             self._begin_sse()
-            # Initial OpenAI role chunk
-            if not self._write_sse(
-                {
-                    "id": req_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model_id,
-                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
-                }
-            ):
-                return
+            sse = _SSEStream(self.wfile, keepalive_s=eng.sse_keepalive_s)
+
+            def _is_stream_cancelled() -> bool:
+                nonlocal client_disconnected
+                if client_disconnected or sse.disconnected:
+                    client_disconnected = True
+                    return True
+                if self._is_peer_disconnected():
+                    client_disconnected = True
+                    return True
+                return False
 
             def _emit_parsed_delta(pd: ParsedDelta) -> bool:
                 nonlocal client_disconnected
@@ -2163,7 +2397,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                     d["tool_calls"] = pd.tool_calls
                 if not d:
                     return True
-                ok = self._write_sse(
+                ok = sse.send(
                     {
                         "id": req_id,
                         "object": "chat.completion.chunk",
@@ -2191,64 +2425,79 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                 return True
 
             try:
-                stats = eng.generate_tokens(
-                    prompt_ids,
-                    max_tokens=max_tokens,
-                    sampling=sampling,
-                    is_cancelled=_is_cancelled,
-                    on_token=_on_token_stream,
-                )
-            except Exception as e:
-                if not client_disconnected:
-                    self._write_sse({"error": {"message": str(e), "type": "server_error"}})
-                    self._write_sse("[DONE]")
-                return
-
-            if client_disconnected:
-                return
-
-            tail_utf8 = utf8_dec.flush()
-            if tail_utf8:
-                clean, _ = stop_filter.push(tail_utf8)
-                if clean:
-                    _emit_parsed_delta(parser.feed(clean))
-            if stop_filter.matched_stop is None:
-                rem = stop_filter.flush()
-                if rem:
-                    _emit_parsed_delta(parser.feed(rem))
-            _emit_parsed_delta(parser.finish())
-
-            final_reason = stats.finish_reason
-            if final_reason == "stop" and parser.tool_calls:
-                final_reason = "tool_calls"
-
-            usage_obj = {
-                "prompt_tokens": stats.prompt_tokens,
-                "completion_tokens": stats.completion_tokens,
-                "total_tokens": stats.prompt_tokens + stats.completion_tokens,
-                "prompt_tokens_details": {"cached_tokens": stats.cached_tokens},
-            }
-            self._write_sse(
-                {
-                    "id": req_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model_id,
-                    "choices": [{"index": 0, "delta": {}, "finish_reason": final_reason}],
-                }
-            )
-            if include_usage:
-                self._write_sse(
+                # Initial OpenAI role chunk
+                if not sse.send(
                     {
                         "id": req_id,
                         "object": "chat.completion.chunk",
                         "created": created,
                         "model": model_id,
-                        "choices": [],
-                        "usage": usage_obj,
+                        "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}],
+                    }
+                ):
+                    return
+
+                try:
+                    stats = eng.generate_tokens(
+                        prompt_ids,
+                        max_tokens=max_tokens,
+                        sampling=sampling,
+                        is_cancelled=_is_stream_cancelled,
+                        on_token=_on_token_stream,
+                    )
+                except Exception as e:
+                    if not (client_disconnected or sse.disconnected):
+                        sse.send({"error": {"message": str(e), "type": "server_error"}})
+                        sse.send("[DONE]")
+                    return
+
+                if client_disconnected or sse.disconnected:
+                    return
+
+                tail_utf8 = utf8_dec.flush()
+                if tail_utf8:
+                    clean, _ = stop_filter.push(tail_utf8)
+                    if clean:
+                        _emit_parsed_delta(parser.feed(clean))
+                if stop_filter.matched_stop is None:
+                    rem = stop_filter.flush()
+                    if rem:
+                        _emit_parsed_delta(parser.feed(rem))
+                _emit_parsed_delta(parser.finish())
+
+                final_reason = stats.finish_reason
+                if final_reason == "stop" and parser.tool_calls:
+                    final_reason = "tool_calls"
+
+                usage_obj = {
+                    "prompt_tokens": stats.prompt_tokens,
+                    "completion_tokens": stats.completion_tokens,
+                    "total_tokens": stats.prompt_tokens + stats.completion_tokens,
+                    "prompt_tokens_details": {"cached_tokens": stats.cached_tokens},
+                }
+                sse.send(
+                    {
+                        "id": req_id,
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model_id,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": final_reason}],
                     }
                 )
-            self._write_sse("[DONE]")
+                if include_usage:
+                    sse.send(
+                        {
+                            "id": req_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": model_id,
+                            "choices": [],
+                            "usage": usage_obj,
+                        }
+                    )
+                sse.send("[DONE]")
+            finally:
+                sse.stop()
             return
 
         # Non-streaming JSON response
@@ -2369,6 +2618,17 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
 
         if stream:
             self._begin_sse()
+            sse = _SSEStream(self.wfile, keepalive_s=eng.sse_keepalive_s)
+
+            def _is_cmpl_cancelled() -> bool:
+                nonlocal client_disconnected
+                if client_disconnected or sse.disconnected:
+                    client_disconnected = True
+                    return True
+                if self._is_peer_disconnected():
+                    client_disconnected = True
+                    return True
+                return False
 
             def _on_tok_s(tid: int) -> bool:
                 nonlocal client_disconnected
@@ -2377,7 +2637,7 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                     return True
                 clean, hit_stop = stop_filter.push(piece)
                 if clean:
-                    ok = self._write_sse(
+                    ok = sse.send(
                         {
                             "id": req_id,
                             "object": "text_completion",
@@ -2392,61 +2652,64 @@ class CuckooRequestHandler(BaseHTTPRequestHandler):
                 return not hit_stop
 
             try:
-                stats = eng.generate_tokens(
-                    prompt_ids,
-                    max_tokens=max_tokens,
-                    sampling=sampling,
-                    is_cancelled=lambda: client_disconnected or self._is_peer_disconnected(),
-                    on_token=_on_tok_s,
-                )
-            except Exception as e:
-                if not client_disconnected:
-                    self._write_sse({"error": {"message": str(e), "type": "server_error"}})
-                    self._write_sse("[DONE]")
-                return
+                try:
+                    stats = eng.generate_tokens(
+                        prompt_ids,
+                        max_tokens=max_tokens,
+                        sampling=sampling,
+                        is_cancelled=_is_cmpl_cancelled,
+                        on_token=_on_tok_s,
+                    )
+                except Exception as e:
+                    if not (client_disconnected or sse.disconnected):
+                        sse.send({"error": {"message": str(e), "type": "server_error"}})
+                        sse.send("[DONE]")
+                    return
 
-            if client_disconnected:
-                return
-            tail = utf8_dec.flush()
-            if tail:
-                clean, _ = stop_filter.push(tail)
-                if clean:
-                    self._write_sse(
-                        {
-                            "id": req_id,
-                            "object": "text_completion",
-                            "created": created,
-                            "model": model_id,
-                            "choices": [{"index": 0, "text": clean, "finish_reason": None}],
-                        }
-                    )
-            if stop_filter.matched_stop is None:
-                rem = stop_filter.flush()
-                if rem:
-                    self._write_sse(
-                        {
-                            "id": req_id,
-                            "object": "text_completion",
-                            "created": created,
-                            "model": model_id,
-                            "choices": [{"index": 0, "text": rem, "finish_reason": None}],
-                        }
-                    )
-            self._write_sse(
-                {
-                    "id": req_id,
-                    "object": "text_completion",
-                    "created": created,
-                    "model": model_id,
-                    "choices": [{"index": 0, "text": "", "finish_reason": stats.finish_reason}],
-                    "usage": {
-                        "prompt_tokens": stats.prompt_tokens,
-                        "completion_tokens": stats.completion_tokens,
-                        "total_tokens": stats.prompt_tokens + stats.completion_tokens,
-                    },
-                }
-            )
-            self._write_sse("[DONE]")
+                if client_disconnected or sse.disconnected:
+                    return
+                tail = utf8_dec.flush()
+                if tail:
+                    clean, _ = stop_filter.push(tail)
+                    if clean:
+                        sse.send(
+                            {
+                                "id": req_id,
+                                "object": "text_completion",
+                                "created": created,
+                                "model": model_id,
+                                "choices": [{"index": 0, "text": clean, "finish_reason": None}],
+                            }
+                        )
+                if stop_filter.matched_stop is None:
+                    rem = stop_filter.flush()
+                    if rem:
+                        sse.send(
+                            {
+                                "id": req_id,
+                                "object": "text_completion",
+                                "created": created,
+                                "model": model_id,
+                                "choices": [{"index": 0, "text": rem, "finish_reason": None}],
+                            }
+                        )
+                sse.send(
+                    {
+                        "id": req_id,
+                        "object": "text_completion",
+                        "created": created,
+                        "model": model_id,
+                        "choices": [{"index": 0, "text": "", "finish_reason": stats.finish_reason}],
+                        "usage": {
+                            "prompt_tokens": stats.prompt_tokens,
+                            "completion_tokens": stats.completion_tokens,
+                            "total_tokens": stats.prompt_tokens + stats.completion_tokens,
+                        },
+                    }
+                )
+                sse.send("[DONE]")
+            finally:
+                sse.stop()
             return
 
         chunks: List[str] = []
@@ -2531,6 +2794,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"KV context capacity (default: {DEFAULT_MAX_SEQ})",
     )
     ap.add_argument(
+        "--parallel",
+        type=int,
+        default=int(os.environ.get("CUCKOO_PARALLEL", "1")),
+        help="Number of independent session / prefix-cache slots (default: 1)",
+    )
+    ap.add_argument(
+        "--sse-keepalive-s",
+        type=float,
+        default=float(os.environ.get("CUCKOO_SSE_KEEPALIVE_S", str(DEFAULT_SSE_KEEPALIVE_S))),
+        help=f"SSE ': keep-alive' interval in seconds while queued/prefilling (default: {DEFAULT_SSE_KEEPALIVE_S}, 0 = off)",
+    )
+    ap.add_argument(
         "--max-batch-tokens",
         type=int,
         default=0,
@@ -2582,6 +2857,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--chat-template-file", default=None, help="Optional custom Jinja2 chat template file")
     ap.add_argument("--no-think", action="store_true", help="Disable thinking mode by default")
+    ap.add_argument(
+        "--preserve-thinking",
+        action="store_true",
+        help="Preserve earlier assistant turns' <think> blocks in qwen35 chat template",
+    )
     ap.add_argument("--no-prefix-cache", action="store_true", help="Disable v15 prefix checkpointing")
     ap.add_argument(
         "--prefill-chunk",
@@ -2617,6 +2897,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"cuckoo-server v{SERVER_VERSION} ready in {load_s:.2f}s | "
         f"model={engine.alias} arch={mp['arch']} backend={mp['backend']} "
         f"layers={mp['gpu_layers']}/{mp['total_layers']} max_seq={mp['max_seq']} "
+        f"parallel={engine.parallel} sse_keepalive={engine.sse_keepalive_s:.0f}s "
+        f"loop_guard={args.loop_guard} "
         f"kv={mp['kv_k_codec']}/{mp['kv_v_codec']} ({mp['kv_cache_gb']:.3f} GB vs "
         f"{mp['fp16_kv_reference_gb']:.3f} GB FP16, {mp['kv_compression_ratio_vs_fp16']:.2f}x) "
         f"min_vram={mp['min_vram_gb']:.2f} GB min_unified={mp['min_unified_gb']:.2f} GB "
