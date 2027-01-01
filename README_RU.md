@@ -27,6 +27,13 @@
 
 ## Быстрый старт за 60 секунд
 
+### Python (`from_pretrained`, автозагрузка рантайма v3.0.0 с проверкой SHA-256)
+
+```bash
+pip install git+https://github.com/Nondual-Observer/cuckoo-runtime.git
+python3 -c 'from cuckoo_engine import CuckooModel; m = CuckooModel.from_pretrained("Nondual-Observer/Cohere-Transcribe-2.0-Nano-DOT-Cuckoo"); print(m.transcribe("sample_16k.wav").text)'
+```
+
 ### 1. Скачивание и распаковка SDK
 
 ```bash

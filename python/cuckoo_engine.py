@@ -1007,6 +1007,130 @@ def find_library(lib_path: Optional[Union[str, os.PathLike[str]]] = None) -> str
     return names[0]
 
 
+RUNTIME_RELEASE_VERSION = "v3.0.0"
+_RUNTIME_RELEASE_BASE = (
+    "https://github.com/Nondual-Observer/cuckoo-runtime/releases/download"
+)
+_RUNTIME_PINNED_ASSETS: Dict[str, Tuple[str, str]] = {
+    "linux-x86_64-cuda": (
+        "cuckoo-engine-bin-linux-x86_64-cuda.tar.gz",
+        "42d12995ab98c6ebf3b78e02f247dda2386c6881ca440717ee227ea8eb740c47",
+    ),
+    "linux-x86_64-cpu": (
+        "cuckoo-engine-bin-linux-x86_64-cpu.tar.gz",
+        "7480b5479ee7aa64618ec50bc67885cad35d9745a4064e638d5003dc6c4830ec",
+    ),
+    "macos-arm64-metal": (
+        "cuckoo-engine-bin-macos-arm64-metal.tar.gz",
+        "ecfb2774e95eaca3aab43766aff48bb1925e96308e28fee505344bae8c9cefeb",
+    ),
+    "windows-x86_64": (
+        "cuckoo-engine-bin-windows-x86_64.zip",
+        "239cc886d2ca1c31e8c40a4ab68e831ecfa5192d7b8fb2cdf597d470533828c9",
+    ),
+}
+
+
+def _detect_runtime_asset_key(gpu: str = "auto") -> str:
+    import platform
+    import shutil
+
+    sys_name = platform.system().lower()
+    mach = platform.machine().lower()
+    is_arm = mach in ("arm64", "aarch64")
+    if sys_name == "darwin" and is_arm:
+        return "macos-arm64-metal"
+    if sys_name == "windows" and not is_arm:
+        return "windows-x86_64"
+    if sys_name == "linux" and not is_arm:
+        if gpu == "cuda":
+            return "linux-x86_64-cuda"
+        if gpu == "cpu":
+            return "linux-x86_64-cpu"
+        has_gpu = bool(shutil.which("nvidia-smi")) or Path("/dev/nvidia0").exists()
+        return "linux-x86_64-cuda" if has_gpu else "linux-x86_64-cpu"
+    raise RuntimeError(
+        f"No prebuilt Cuckoo Engine {RUNTIME_RELEASE_VERSION} archive for {sys_name}/{mach}. "
+        "Pass lib_path=... or set CUCKOO_LIB_PATH."
+    )
+
+
+def ensure_runtime_library(
+    version: str = RUNTIME_RELEASE_VERSION,
+    cache_dir: Optional[Union[str, os.PathLike[str]]] = None,
+    gpu: str = "auto",
+) -> str:
+    """Return a local path to `libsph_shared`, downloading and SHA-256 verifying it if needed."""
+    import hashlib
+    import shutil
+    import tarfile
+    import tempfile
+    import urllib.request
+    import zipfile
+
+    cand = find_library()
+    if Path(cand).is_file():
+        return cand
+
+    if version != RUNTIME_RELEASE_VERSION:
+        raise ValueError(
+            f"Only pinned release {RUNTIME_RELEASE_VERSION} has built-in SHA-256 digests (got {version!r})."
+        )
+    key = _detect_runtime_asset_key(gpu=gpu)
+    asset_name, expected_sha = _RUNTIME_PINNED_ASSETS[key]
+    base_cache = Path(
+        cache_dir or os.environ.get("CUCKOO_CACHE_DIR") or (Path.home() / ".cache" / "cuckoo-runtime")
+    )
+    target_dir = base_cache / version / key
+    lib_names = _default_lib_names()
+
+    def _find_in(root: Path) -> Optional[Path]:
+        for sub in (root / "lib", root / "bin", root):
+            for nm in lib_names:
+                p = sub / nm
+                if p.is_file():
+                    return p
+        return None
+
+    existing = _find_in(target_dir)
+    if existing is not None:
+        return str(existing)
+
+    url = f"{_RUNTIME_RELEASE_BASE}/{version}/{asset_name}"
+    target_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cuckoo_dl_") as tmp_s:
+        tmp = Path(tmp_s)
+        arc = tmp / asset_name
+        urllib.request.urlretrieve(url, arc)
+        h = hashlib.sha256()
+        with arc.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        actual_sha = h.hexdigest()
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {asset_name}: got {actual_sha}, expected {expected_sha}"
+            )
+        stage = tmp / "unpack"
+        stage.mkdir(parents=True, exist_ok=True)
+        if asset_name.endswith(".zip"):
+            with zipfile.ZipFile(arc) as zf:
+                zf.extractall(stage)
+        else:
+            with tarfile.open(arc, "r:gz") as tf:
+                tf.extractall(stage)
+        entries = [p for p in stage.iterdir() if p.is_dir()]
+        src_root = entries[0] if len(entries) == 1 else stage
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+        shutil.move(str(src_root), str(target_dir))
+
+    found = _find_in(target_dir)
+    if found is None:
+        raise RuntimeError(f"Downloaded archive {asset_name} did not contain any of {lib_names}")
+    return str(found)
+
+
 _LIB_CACHE: Dict[str, ctypes.CDLL] = {}
 
 
@@ -2001,6 +2125,141 @@ class CuckooModel:
         if penalty_window is not None:
             session.set_penalty_window(penalty_window)
         return session
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        repo_id: str,
+        *,
+        revision: Optional[str] = None,
+        filename: Optional[str] = None,
+        lib_path: Optional[Union[str, os.PathLike[str]]] = None,
+        token: Optional[Union[str, bool]] = None,
+        cache_dir: Optional[Union[str, os.PathLike[str]]] = None,
+        auto_download_runtime: bool = True,
+        gpu: str = "auto",
+    ) -> "CuckooModel":
+        """Load a `.sph` model directly from Hugging Face Hub with a single config.json fetch."""
+        try:
+            from huggingface_hub import hf_hub_download, list_repo_files
+        except ImportError as exc:
+            raise ImportError(
+                "huggingface_hub is required for CuckooModel.from_pretrained(). "
+                "Install it with: pip install huggingface_hub"
+            ) from exc
+
+        dl_kwargs: Dict[str, Any] = {
+            "repo_id": repo_id,
+            "revision": revision,
+            "token": token,
+            "cache_dir": str(cache_dir) if cache_dir is not None else None,
+        }
+        repo_files = set(
+            list_repo_files(repo_id=repo_id, revision=revision, token=token)
+        )
+        cfg_data: Dict[str, Any] = {}
+        if "config.json" in repo_files:
+            cfg_path = Path(hf_hub_download(filename="config.json", **dl_kwargs))
+            try:
+                cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cfg_data = {}
+
+        if filename is not None:
+            sph_rel = filename
+        else:
+            cfg_hint = (
+                cfg_data.get("sph_file")
+                or cfg_data.get("weight_file")
+                or cfg_data.get("weights")
+            )
+            if isinstance(cfg_hint, str) and cfg_hint in repo_files:
+                sph_rel = cfg_hint
+            else:
+                sph_cands = sorted(f for f in repo_files if f.endswith(".sph"))
+                if not sph_cands:
+                    raise FileNotFoundError(
+                        f"No .sph weight file found in Hugging Face repo '{repo_id}'."
+                    )
+                primary = [
+                    f
+                    for f in sph_cands
+                    if "mtp" not in f.lower()
+                    and "ple" not in f.lower()
+                    and ("nano" not in f.lower() or "nano" in repo_id.lower())
+                ]
+                e8_pref = [f for f in (primary or sph_cands) if "e8" in f.lower()]
+                sph_rel = (e8_pref or primary or sph_cands)[0]
+
+        local_sph = hf_hub_download(filename=sph_rel, **dl_kwargs)
+        local_tok: Optional[str] = None
+        if "tokenizer.json" in repo_files:
+            local_tok = hf_hub_download(filename="tokenizer.json", **dl_kwargs)
+
+        resolved_lib = (
+            str(lib_path)
+            if lib_path is not None
+            else (
+                ensure_runtime_library(cache_dir=cache_dir, gpu=gpu)
+                if auto_download_runtime
+                else None
+            )
+        )
+        return cls(local_sph, lib_path=resolved_lib, tokenizer_path=local_tok)
+
+    def transcribe(
+        self,
+        audio_path: Union[str, os.PathLike[str]],
+        *,
+        backend: str = "auto",
+        language: Optional[str] = None,
+        threads: int = 0,
+    ) -> AsrResult:
+        """Transcribe a 16 kHz mono WAV file using an opened ASR `.sph` model."""
+        with self.create_session(backend=backend, threads=threads) as sess:
+            return sess.transcribe_wav(audio_path, language=language)
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        max_tokens: int = 256,
+        backend: str = "auto",
+        kv_codec: str = "auto",
+        greedy: bool = False,
+        temperature: Optional[float] = None,
+        threads: int = 0,
+    ) -> str:
+        """Generate text from a prompt using an opened LLM `.sph` model."""
+        tok_path = self._tokenizer_path
+        if not tok_path or not Path(tok_path).is_file():
+            sib = Path(self._path).resolve().parent / "tokenizer.json"
+            if sib.is_file():
+                tok_path = str(sib)
+        if not tok_path or not Path(tok_path).is_file():
+            raise FileNotFoundError(
+                "tokenizer.json not found for this LLM model. "
+                "Pass tokenizer_path=... when opening CuckooModel."
+            )
+        try:
+            from tokenizers import Tokenizer as _HfTokenizer  # type: ignore
+        except ImportError as exc:
+            raise ImportError(
+                "The 'tokenizers' package is required for CuckooModel.generate(). "
+                "Install it with: pip install 'cuckoo-engine[llm] @ git+https://github.com/Nondual-Observer/cuckoo-runtime.git'"
+            ) from exc
+
+        tok = _HfTokenizer.from_file(tok_path)
+        prompt_ids = tok.encode(prompt).ids
+        with self.create_session(
+            backend=backend,
+            kv_codec=kv_codec,
+            greedy=greedy,
+            temperature=temperature,
+            threads=threads,
+        ) as sess:
+            out_ids = sess.generate_ids(prompt_ids, max_tokens=max_tokens)
+        return tok.decode(out_ids, skip_special_tokens=True)
 
     def close(self) -> None:
         if getattr(self, "_handle", None) and self._handle.value:

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuckoo-engine"
+version = "3.0.0"
+description = "Unified Python loader and SDK for Cuckoo Engine (.sph) spherical and E8 lattice quantized LLM, MoE, and ASR models. Cuckoo Non-Commercial Research License v1.0. No patent license is granted for commercial use."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Igor M. Zhuk" }
+]
+keywords = ["cuckoo-sph", "cuckoo-engine", "quantization", "llm", "asr", "moe", "inference"]
+dependencies = [
+  "huggingface_hub>=0.23.0",
+]
+
+[project.optional-dependencies]
+llm = [
+  "tokenizers>=0.19.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Nondual-Observer/cuckoo-runtime"
+Repository = "https://github.com/Nondual-Observer/cuckoo-runtime"
+Issues = "https://github.com/Nondual-Observer/cuckoo-runtime/issues"
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+py-modules = ["cuckoo_engine", "serve_cuckoo"]

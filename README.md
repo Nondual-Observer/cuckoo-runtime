@@ -27,6 +27,13 @@ Qwen4-35B-A3B combines 35B backbone/expert weights (about 3B active per token), 
 
 ## 60-Second Quickstart
 
+### Python (`from_pretrained`, auto-downloads verified v3.0.0 runtime)
+
+```bash
+pip install git+https://github.com/Nondual-Observer/cuckoo-runtime.git
+python3 -c 'from cuckoo_engine import CuckooModel; m = CuckooModel.from_pretrained("Nondual-Observer/Cohere-Transcribe-2.0-Nano-DOT-Cuckoo"); print(m.transcribe("sample_16k.wav").text)'
+```
+
 ### 1. Download and Unpack the SDK
 
 ```bash
