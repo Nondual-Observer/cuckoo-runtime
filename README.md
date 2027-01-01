@@ -44,18 +44,18 @@ python3 -B -O ./cuckoo_sdk/python/cuckoo_engine.py \
 
 ```bash
 huggingface-cli download Nondual-Observer/Qwen3.5-9B-DOT-Cuckoo \
-  qwen35-9b-cuckoo-v4-sgne-s4.sph tokenizer.json --local-dir ./weights_9b
+  qwen35-9b-cuckoo-v2_1-sgne-s4.sph tokenizer.json --local-dir ./weights_9b
 
 # Interactive CLI
 ./cuckoo_sdk/bin/cuckoo_llm \
-  --model ./weights_9b/qwen35-9b-cuckoo-v4-sgne-s4.sph \
+  --model ./weights_9b/qwen35-9b-cuckoo-v2_1-sgne-s4.sph \
   --tokenizer ./weights_9b/tokenizer.json \
   --backend auto --kv-codec turbo --mode thinking \
   --prompt "Compute 17 * 23 and explain briefly."
 
 # OpenAI-compatible HTTP server (works with Open WebUI, Continue, and coding agents)
 python3 ./cuckoo_sdk/python/serve_cuckoo.py \
-  --model ./weights_9b/qwen35-9b-cuckoo-v4-sgne-s4.sph \
+  --model ./weights_9b/qwen35-9b-cuckoo-v2_1-sgne-s4.sph \
   --tokenizer ./weights_9b/tokenizer.json \
   --lib ./cuckoo_sdk/lib/libsph_shared.so \
   --kv-codec turbo --max-seq 262144 --port 8080

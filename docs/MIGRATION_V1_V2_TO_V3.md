@@ -30,7 +30,7 @@ Your existing CLI commands keep working:
 
 # Existing Qwen3.5-9B model via OpenAI-compatible HTTP server
 python3 ./cuckoo_sdk/python/serve_cuckoo.py \
-  --model ./weights_9b/qwen35-9b-cuckoo-v4-sgne-s4.sph \
+  --model ./weights_9b/qwen35-9b-cuckoo-v2_1-sgne-s4.sph \
   --tokenizer ./weights_9b/tokenizer.json \
   --lib ./cuckoo_sdk/lib/libsph_shared.so \
   --kv-codec turbo --max-seq 262144 --port 8080
