@@ -31,6 +31,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import ctypes
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -73,7 +74,7 @@ except ImportError:
     _jinja2 = None
 
 
-SERVER_VERSION = "0.3.0"
+SERVER_VERSION = "0.3.1"
 DEFAULT_MAX_SEQ = 262144
 DEFAULT_PREFILL_CHUNK = 2048
 DEFAULT_SSE_KEEPALIVE_S = 15.0
@@ -275,14 +276,16 @@ class CuckooTokenizer:
                 raise FileNotFoundError(f"Tokenizer file not found: {p}")
             return cls(p.read_bytes(), str(p))
         if model is not None:
-            for key in ("tokenizer_json", "tokenizer.json", "qwen_tokenizer_json"):
+            for key in ce._EMBEDDED_TOKENIZER_ASSET_KEYS:
                 raw = model.get_asset_bytes(key)
                 if raw:
                     return cls(raw, f"embedded:{key}")
         if model_path is not None:
-            sib = Path(model_path).resolve().parent / "tokenizer.json"
-            if sib.is_file():
-                return cls(sib.read_bytes(), str(sib))
+            logical_dir = Path(os.path.abspath(os.fspath(model_path))).parent
+            for cand_dir in (logical_dir, logical_dir.parent):
+                sib = cand_dir / "tokenizer.json"
+                if sib.is_file():
+                    return cls(sib.read_bytes(), str(sib))
         raise FileNotFoundError(
             "Could not locate tokenizer.json (pass --tokenizer, embed in .sph, or place next to .sph)"
         )
@@ -1161,6 +1164,8 @@ def sample_token_from_logits(
     seen_counts: Dict[int, int],
     rng: random.Random,
     ban_ids: Optional[Set[int]] = None,
+    cycle_penalties: Optional[Dict[int, float]] = None,
+    think_close_boost: Optional[Tuple[int, float]] = None,
 ) -> int:
     """
     Exact OpenAI-compatible sampler over `float[vocab_size]` logits.
@@ -1182,7 +1187,7 @@ def sample_token_from_logits(
                     arr[bid] = -_np.inf
         if seen_counts and (pp != 0.0 or fp != 0.0 or (rp != 1.0 and rp > 0.0)):
             for tid, cnt in seen_counts.items():
-                if 0 <= tid < vocab_size:
+                if cnt > 0 and 0 <= tid < vocab_size:
                     v = float(arr[tid])
                     if rp != 1.0 and rp > 0.0:
                         v = (v / rp) if v > 0.0 else (v * rp)
@@ -1191,6 +1196,14 @@ def sample_token_from_logits(
                     if fp != 0.0:
                         v -= fp * cnt
                     arr[tid] = v
+        if cycle_penalties:
+            for ctid, cpen in cycle_penalties.items():
+                if cpen > 0.0 and 0 <= ctid < vocab_size:
+                    arr[ctid] = float(arr[ctid]) - cpen
+        if think_close_boost is not None:
+            tc_id, tc_boost = think_close_boost
+            if tc_boost > 0.0 and 0 <= tc_id < vocab_size:
+                arr[tc_id] = float(arr[tc_id]) + tc_boost
 
         if temp <= 0.0:
             return int(_np.argmax(arr))
@@ -1256,7 +1269,7 @@ def sample_token_from_logits(
                 vals[bid] = float("-inf")
     if seen_counts and (pp != 0.0 or fp != 0.0 or (rp != 1.0 and rp > 0.0)):
         for tid, cnt in seen_counts.items():
-            if 0 <= tid < vocab_size:
+            if cnt > 0 and 0 <= tid < vocab_size:
                 v = vals[tid]
                 if rp != 1.0 and rp > 0.0:
                     v = (v / rp) if v > 0.0 else (v * rp)
@@ -1265,6 +1278,14 @@ def sample_token_from_logits(
                 if fp != 0.0:
                     v -= fp * cnt
                 vals[tid] = v
+    if cycle_penalties:
+        for ctid, cpen in cycle_penalties.items():
+            if cpen > 0.0 and 0 <= ctid < vocab_size:
+                vals[ctid] -= cpen
+    if think_close_boost is not None:
+        tc_id, tc_boost = think_close_boost
+        if tc_boost > 0.0 and 0 <= tc_id < vocab_size:
+            vals[tc_id] += tc_boost
 
     if temp <= 0.0:
         best_i = 0
@@ -1308,6 +1329,85 @@ def sample_token_from_logits(
         if u <= acc:
             return i
     return norm_pairs[-1][1]
+
+
+class _FallbackTokenCycleGuard:
+    """Zero-wordlist periodic token-cycle damper for custom Python-sampled requests."""
+
+    def __init__(
+        self,
+        *,
+        mode: str,
+        eos_ids: Set[int],
+        think_open_id: int,
+        think_close_id: int,
+        starts_in_think: bool = False,
+        max_period: int = 64,
+    ) -> None:
+        self.mode = mode
+        self.eos_ids = eos_ids
+        self.think_open_id = think_open_id
+        self.think_close_id = think_close_id
+        self.in_reasoning = bool(starts_in_think)
+        self.max_period = max_period
+        self.history: List[int] = []
+        self.streak = 0
+        self.triggers = 0
+        self.cycle_penalties: Dict[int, float] = {}
+        self.think_close_boost: Optional[Tuple[int, float]] = None
+
+    def observe(self, tid: int) -> None:
+        if self.mode == "off":
+            return
+        if self.think_open_id != ce.UINT32_MAX and tid == self.think_open_id:
+            self.in_reasoning = True
+        elif self.think_close_id != ce.UINT32_MAX and tid == self.think_close_id:
+            if self.in_reasoning:
+                self.in_reasoning = False
+                self.history.clear()
+                self.streak = 0
+                self.cycle_penalties.clear()
+                self.think_close_boost = None
+                return
+
+        self.history.append(tid)
+        if len(self.history) > 512:
+            del self.history[:256]
+
+        n = len(self.history)
+        detected_p = 0
+        for p in range(1, min(self.max_period, n // 3) + 1):
+            span = max(3 * p, 24)
+            if n < span:
+                continue
+            tail = self.history[-span:]
+            unit = tail[-p:]
+            if all(tail[i] == unit[i % p] for i in range(span - p)):
+                detected_p = p
+                break
+
+        if detected_p > 0:
+            self.streak += 1
+            self.triggers += 1
+            if self.mode == "active":
+                pen = min(12.0, 2.5 + 1.5 * min(self.streak, 6))
+                cyc = set(self.history[-detected_p:])
+                self.cycle_penalties = {
+                    c: pen
+                    for c in cyc
+                    if c not in self.eos_ids and c != self.think_close_id
+                }
+                if self.in_reasoning and self.think_close_id != ce.UINT32_MAX and self.streak >= 3:
+                    self.think_close_boost = (
+                        self.think_close_id,
+                        min(16.0, 4.0 + 2.0 * (self.streak - 2)),
+                    )
+                else:
+                    self.think_close_boost = None
+        else:
+            self.streak = 0
+            self.cycle_penalties.clear()
+            self.think_close_boost = None
 
 
 # =========================================================================== #
@@ -1453,7 +1553,9 @@ class CuckooEngineServer:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.created_ts = int(time.time())
-        self.model_path = Path(args.model).resolve()
+        # Preserve leaf symlinks (e.g. Hugging Face Hub `snapshots/<rev>/e8_d36/*.sph`)
+        # so C11 sibling PLE/MTP discovery stays inside the snapshot subfolder.
+        self.model_path = Path(os.path.abspath(os.fspath(args.model)))
         self.alias = args.alias or self.model_path.stem
 
         # Auto-detect template family if requested
@@ -1487,6 +1589,9 @@ class CuckooEngineServer:
             self.model_path,
             lib_path=args.lib,
             tokenizer_path=args.tokenizer,
+            ple_path=getattr(args, "ple", None),
+            mtp_path=getattr(args, "mtp_file", None),
+            ple_pin_scales=(True if bool(getattr(args, "ple_pin_scales", False)) else None),
         )
         self.tokenizer = CuckooTokenizer.load(
             tokenizer_path=args.tokenizer,
@@ -1541,6 +1646,8 @@ class CuckooEngineServer:
                     penalty_window=args.penalty_window,
                     vram_budget_mb=args.vram_budget_mb,
                     ram_budget_mb=args.ram_budget_mb,
+                    moe_tier=getattr(args, "moe_tier", None),
+                    ple_pin_scales=(True if bool(getattr(args, "ple_pin_scales", False)) else None),
                 )
                 self._slots.append(
                     _SessionSlot(
@@ -1586,11 +1693,12 @@ class CuckooEngineServer:
         self._logits_buf = (ctypes.c_float * self.vocab_size)()
         self._lock = threading.Lock()
         self._cp_enabled = bool(self._slots[0].cp_enabled)
+        self._py_guard_triggers_extra = 0
         self.metrics = ServerMetrics()
         self._refresh_runtime_metrics_locked()
 
     def _refresh_runtime_metrics_locked(self) -> None:
-        gt = 0
+        gt = int(self._py_guard_triggers_extra)
         da = 0
         dv = 0
         ds = 0
@@ -1853,14 +1961,75 @@ class CuckooEngineServer:
                 sampling.seed if sampling.seed is not None else random.SystemRandom().randint(0, (1 << 63) - 1)
             )
             seen_counts: Dict[int, int] = {}
+            pen_win = int(sess.get_penalty_window())
+            pen_ring: Optional[deque[int]] = (
+                deque() if (1 <= pen_win <= 4096) else None
+            )
+            pp_reset_on_think = bool(self.passport.pp_reset_on_think)
+            think_close_tid = int(self.passport.think_close_token_id)
+            think_open_tid = int(self.passport.think_open_token_id)
+            pp_think_reset_done = False
+            starts_in_think = bool(
+                prompt_ids
+                and think_open_tid != ce.UINT32_MAX
+                and prompt_ids[-1] == think_open_tid
+            )
+            py_guard = (
+                None
+                if use_native
+                else _FallbackTokenCycleGuard(
+                    mode=str(self.args.loop_guard),
+                    eos_ids=self.eos_ids,
+                    think_open_id=think_open_tid,
+                    think_close_id=think_close_tid,
+                    starts_in_think=starts_in_think,
+                )
+            )
             ban_ids = self.eos_ids if sampling.ignore_eos else None
+
+            def _record_committed_token(committed_tid: int) -> None:
+                nonlocal pp_think_reset_done
+                if py_guard is not None:
+                    prev_t = py_guard.triggers
+                    py_guard.observe(committed_tid)
+                    if py_guard.triggers > prev_t:
+                        self._py_guard_triggers_extra += py_guard.triggers - prev_t
+                if pen_win == 0:
+                    return
+                if (
+                    pp_reset_on_think
+                    and (not pp_think_reset_done)
+                    and think_close_tid != ce.UINT32_MAX
+                    and committed_tid == think_close_tid
+                ):
+                    seen_counts.clear()
+                    if pen_ring is not None:
+                        pen_ring.clear()
+                    pp_think_reset_done = True
+                if pen_ring is not None:
+                    if len(pen_ring) >= pen_win:
+                        ev = pen_ring.popleft()
+                        rem_c = seen_counts.get(ev, 0) - 1
+                        if rem_c <= 0:
+                            seen_counts.pop(ev, None)
+                        else:
+                            seen_counts[ev] = rem_c
+                    pen_ring.append(committed_tid)
+                seen_counts[committed_tid] = seen_counts.get(committed_tid, 0) + 1
 
             # First token from prefill logits
             if use_native:
                 tid, _ = sess.sample_next_from(self._logits_buf)
             else:
                 tid = sample_token_from_logits(
-                    self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
+                    self._logits_buf,
+                    self.vocab_size,
+                    eff_sp,
+                    seen_counts,
+                    rng,
+                    ban_ids,
+                    py_guard.cycle_penalties if py_guard is not None else None,
+                    py_guard.think_close_boost if py_guard is not None else None,
                 )
 
             if (not sampling.ignore_eos) and (tid in self.eos_ids):
@@ -1868,7 +2037,8 @@ class CuckooEngineServer:
                 finish_reason = "stop"
             else:
                 completion_tokens += 1
-                seen_counts[tid] = seen_counts.get(tid, 0) + 1
+                if not use_native:
+                    _record_committed_token(tid)
                 keep_going = on_token(tid)
                 last_tid = tid
 
@@ -1916,13 +2086,21 @@ class CuckooEngineServer:
                             tid, _ = sess.sample_next_from(self._logits_buf)
                         else:
                             tid = sample_token_from_logits(
-                                self._logits_buf, self.vocab_size, eff_sp, seen_counts, rng, ban_ids
+                                self._logits_buf,
+                                self.vocab_size,
+                                eff_sp,
+                                seen_counts,
+                                rng,
+                                ban_ids,
+                                py_guard.cycle_penalties if py_guard is not None else None,
+                                py_guard.think_close_boost if py_guard is not None else None,
                             )
                         if (not sampling.ignore_eos) and (tid in self.eos_ids):
                             finish_reason = "stop"
                             break
                         completion_tokens += 1
-                        seen_counts[tid] = seen_counts.get(tid, 0) + 1
+                        if not use_native:
+                            _record_committed_token(tid)
                         last_tid = tid
                         if not on_token(tid):
                             aborted = is_cancelled()
@@ -2844,6 +3022,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vram-budget-mb", type=int, default=0, help="Pre-flight GPU VRAM cap in MiB")
     ap.add_argument("--ram-budget-mb", type=int, default=0, help="Pre-flight host RAM cap in MiB")
     ap.add_argument(
+        "--moe-tier",
+        default=None,
+        choices=["auto", "full", "gpu_ram", "ssd", "gpu_ram_ssd"],
+        help="MoE expert capsule residency tier (auto|full|gpu_ram|ssd)",
+    )
+    ap.add_argument("--ple", default=None, help="Optional explicit path to PLE n-gram companion .sph")
+    ap.add_argument("--mtp-file", default=None, help="Optional explicit path to MTP draft companion .sph")
+    ap.add_argument(
+        "--ple-pin-scales",
+        action="store_true",
+        help="Pin PLE row scales in host RAM for lower SSD latency",
+    )
+    ap.add_argument(
         "--runtime-overhead-gb",
         type=float,
         default=0.25,
@@ -2893,9 +3084,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     mp = engine.mem_passport
+    moe_banner = f" moe={mp['moe_tier']}" if mp.get("moe_active") else ""
     print(
         f"cuckoo-server v{SERVER_VERSION} ready in {load_s:.2f}s | "
-        f"model={engine.alias} arch={mp['arch']} backend={mp['backend']} "
+        f"model={engine.alias} arch={mp['arch']} backend={mp['backend']}{moe_banner} "
         f"layers={mp['gpu_layers']}/{mp['total_layers']} max_seq={mp['max_seq']} "
         f"parallel={engine.parallel} sse_keepalive={engine.sse_keepalive_s:.0f}s "
         f"loop_guard={args.loop_guard} "

@@ -39,6 +39,10 @@
 #   CUCKOO_BACKEND          Compute backend: auto | cuda | metal | cpu (default: auto)
 #   CUCKOO_MTP              MTP speculative decoding: off (min VRAM @ 262K, default) | auto | on
 #   CUCKOO_SPHOTA           Sphota v2 n-gram drafter: auto | on | off (default: auto)
+#   CUCKOO_MOE_TIER         Optional MoE residency tier: auto | full | gpu_ram | ssd
+#   CUCKOO_PLE_FILE         Optional explicit PLE companion path (auto-detected by default)
+#   CUCKOO_PLE_PIN_SCALES   Set to 1 to pin PLE row scales in RAM
+#   CUCKOO_DOWNLOAD_MTP     Download MTP companion from HF (default: 1, or 0 when CUCKOO_MTP=off)
 #   CUCKOO_HOST_EMBED       Set to 1 to keep embed_tokens in host RAM for lowest discrete GPU VRAM
 #   CUCKOO_LOOP_GUARD       Observer Loop Guard v2: active (default) | dry-run | off
 #   CUCKOO_SAMPLING         Optional sampling CLI overrides (default: model .sph D-15 execution passport)
@@ -363,64 +367,153 @@ if [[ -n "${CUCKOO_LOCAL_MODEL:-}" ]]; then
     TOKENIZER_FILE="$CUCKOO_TOKENIZER_FILE"
   elif [[ -f "$(dirname "$MODEL_FILE")/tokenizer.json" ]]; then
     TOKENIZER_FILE="$(dirname "$MODEL_FILE")/tokenizer.json"
+  elif [[ -f "$(dirname "$(dirname "$MODEL_FILE")")/tokenizer.json" ]]; then
+    TOKENIZER_FILE="$(dirname "$(dirname "$MODEL_FILE")")/tokenizer.json"
   fi
 else
   mkdir -p "$MODEL_DIR"
   echo "Resolving and downloading .sph model from ${CUCKOO_MODEL} (${CUCKOO_SPH_FILE:-auto})..."
+  WANT_MTP_DL="${CUCKOO_DOWNLOAD_MTP:-}"
+  if [[ -z "$WANT_MTP_DL" ]]; then
+    if [[ "$MTP_MODE" == "off" ]]; then
+      WANT_MTP_DL="0"
+    else
+      WANT_MTP_DL="1"
+    fi
+  fi
   DL_INFO=()
   while IFS= read -r line; do
     DL_INFO+=("$line")
-  done < <(python3 - "$CUCKOO_MODEL" "${CUCKOO_SPH_FILE:-}" "${CUCKOO_TOKENIZER_FILE:-tokenizer.json}" "${CUCKOO_TOKENIZER_REPO:-}" "${CUCKOO_REVISION:-}" "$MODEL_DIR" <<'PY'
-import hashlib, json, os, sys, urllib.request
+  done < <(python3 - "$CUCKOO_MODEL" "${CUCKOO_SPH_FILE:-}" "${CUCKOO_TOKENIZER_FILE:-tokenizer.json}" "${CUCKOO_TOKENIZER_REPO:-}" "${CUCKOO_REVISION:-}" "$MODEL_DIR" "$WANT_MTP_DL" <<'PY'
+import hashlib, json, os, posixpath, sys, urllib.request
 from pathlib import Path
 from huggingface_hub import HfApi, hf_hub_download, hf_hub_url
 from huggingface_hub.utils import build_hf_headers
 
-repo, sph_pat, tok_file, tok_repo, rev, local_dir = sys.argv[1:7]
+repo, sph_pat, tok_file, tok_repo, rev, local_dir, want_mtp_s = sys.argv[1:8]
+want_mtp = want_mtp_s != "0"
 api = HfApi()
 info = api.model_info(repo, revision=rev or None, files_metadata=True)
 commit_sha = info.sha or rev or "main"
 sibs = [s.rfilename for s in (info.siblings or [])]
+sib_set = set(sibs)
 
-# Select .sph weight file (when auto-selecting, prefer C11 LLM containers SPH4F64/SPHUNIF/SPH4CPU)
-sph_cands = [f for f in sibs if f.endswith(".sph") and "mtp" not in Path(f).name.lower()]
+def is_ple(rel: str) -> bool:
+    n = posixpath.basename(rel).lower()
+    return n.endswith(".sph_ple") or (n.endswith(".sph") and ("-ple-" in n or "_ple_" in n or "-ple." in n or "_ple." in n))
+
+def is_mtp(rel: str) -> bool:
+    n = posixpath.basename(rel).lower()
+    return n.endswith(".sph_mtp") or (n.endswith(".sph") and ("-mtp-" in n or "_mtp_" in n or "-mtp." in n or "_mtp." in n or "mtp_" in n))
+
+cfg_data = {}
+if "config.json" in sib_set:
+    try:
+        cfg_p = hf_hub_download(repo_id=repo, filename="config.json", revision=commit_sha, local_dir=local_dir)
+        parsed = json.loads(Path(cfg_p).read_text(encoding="utf-8"))
+        if isinstance(parsed, dict):
+            cfg_data = parsed
+    except Exception:
+        cfg_data = {}
+
+# Select primary .sph weight file (excluding PLE & MTP companion capsules)
+sph_cands = [f for f in sibs if f.endswith(".sph") and not is_mtp(f) and not is_ple(f)]
 if sph_pat:
     exact = [f for f in sibs if f == sph_pat or Path(f).name == sph_pat]
     matched = exact if exact else [f for f in sph_cands if sph_pat in f]
 else:
-    compatible = []
-    headers = {**build_hf_headers(), "Range": "bytes=0-7"}
-    for cand in sorted(sph_cands):
-        try:
-            url = hf_hub_url(repo_id=repo, filename=cand, revision=commit_sha)
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=15) as r:
-                magic = r.read(8)
-            if magic.startswith((b"SPH4F64", b"SPHUNIF", b"SPH4CPU")):
-                compatible.append(cand)
-        except Exception:
-            pass
-    matched = compatible if compatible else sorted(sph_cands)
+    model_sub = cfg_data.get("model")
+    model_sub_file = model_sub.get("file") if isinstance(model_sub, dict) else None
+    cfg_hint = (
+        cfg_data.get("sph_file")
+        or cfg_data.get("weight_file")
+        or cfg_data.get("weights")
+        or model_sub_file
+    )
+    if isinstance(cfg_hint, str) and cfg_hint in sib_set:
+        matched = [cfg_hint]
+    else:
+        compatible = []
+        headers = {**build_hf_headers(), "Range": "bytes=0-7"}
+        for cand in sorted(sph_cands):
+            try:
+                url = hf_hub_url(repo_id=repo, filename=cand, revision=commit_sha)
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    magic = r.read(8)
+                if magic.startswith((b"SPH4F64", b"SPHUNIF", b"SPH4CPU")):
+                    compatible.append(cand)
+            except Exception:
+                pass
+        pool = compatible if compatible else sorted(sph_cands)
+        e8_pool = [f for f in pool if "e8" in f.lower()]
+        matched = e8_pool if e8_pool else pool
 if not matched:
     raise SystemExit(f"No .sph file matching {sph_pat!r} in {repo} (found: {sibs})")
 chosen_sph = matched[0]
+sph_dir = posixpath.dirname(chosen_sph)
+
+# Discover companion PLE / MTP capsules in the same directory or config.json
+companions = []
+seen = {chosen_sph}
+def add_comp(cand, respect_dir):
+    if not isinstance(cand, str) or cand not in sib_set or cand in seen:
+        return
+    if respect_dir and posixpath.dirname(cand) != sph_dir:
+        return
+    if is_mtp(cand) and not want_mtp:
+        return
+    seen.add(cand)
+    companions.append(cand)
+
+raw_comps = cfg_data.get("companion_files")
+if isinstance(raw_comps, list):
+    for item in raw_comps:
+        add_comp(item, bool(sph_pat))
+add_comp(cfg_data.get("ple_file"), bool(sph_pat))
+if want_mtp:
+    add_comp(cfg_data.get("mtp_file"), bool(sph_pat))
+for rf in sorted(sibs):
+    if posixpath.dirname(rf) != sph_dir or rf in seen:
+        continue
+    if is_ple(rf) or (want_mtp and is_mtp(rf)):
+        seen.add(rf)
+        companions.append(rf)
 
 sph_path = hf_hub_download(repo_id=repo, filename=chosen_sph, revision=commit_sha, local_dir=local_dir)
+downloaded = [(chosen_sph, sph_path)]
+for comp_rel in companions:
+    cp = hf_hub_download(repo_id=repo, filename=comp_rel, revision=commit_sha, local_dir=local_dir)
+    downloaded.append((comp_rel, cp))
+
 tok_path = ""
-if tok_file in sibs:
-    tok_path = hf_hub_download(repo_id=repo, filename=tok_file, revision=commit_sha, local_dir=local_dir)
-elif tok_repo:
+tok_cands = []
+if tok_file:
+    if sph_dir and "/" not in tok_file:
+        tok_cands.append(f"{sph_dir}/{tok_file}")
+    tok_cands.append(tok_file)
+cfg_tok = cfg_data.get("tokenizer_file")
+if isinstance(cfg_tok, str) and cfg_tok not in tok_cands:
+    tok_cands.append(cfg_tok)
+for tc in tok_cands:
+    if tc in sib_set:
+        tok_path = hf_hub_download(repo_id=repo, filename=tc, revision=commit_sha, local_dir=local_dir)
+        break
+if not tok_path and tok_repo:
     tok_path = hf_hub_download(repo_id=tok_repo, filename="tokenizer.json", local_dir=local_dir)
 
 # Record model_revision.json matching harbor-hf-jobs provenance schema
-h = hashlib.sha256()
-with open(sph_path, "rb") as f:
-    for chunk in iter(lambda: f.read(1 << 20), b""):
-        h.update(chunk)
+rev_files = []
+for rel_name, local_p in downloaded:
+    h = hashlib.sha256()
+    with open(local_p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    rev_files.append({"path": rel_name, "size": os.path.getsize(local_p), "sha256": h.hexdigest()})
 rev_meta = {
     "repo": repo,
     "revision": commit_sha,
-    "files": [{"path": chosen_sph, "size": os.path.getsize(sph_path), "sha256": h.hexdigest()}],
+    "files": rev_files,
 }
 Path("/tmp/model_revision.json").write_text(json.dumps(rev_meta, indent=2), encoding="utf-8")
 
@@ -460,6 +553,15 @@ SERVER_ARGS=(
 )
 if [[ -n "$TOKENIZER_FILE" ]]; then
   SERVER_ARGS+=(--tokenizer "$TOKENIZER_FILE")
+fi
+if [[ -n "${CUCKOO_MOE_TIER:-}" ]]; then
+  SERVER_ARGS+=(--moe-tier "$CUCKOO_MOE_TIER")
+fi
+if [[ -n "${CUCKOO_PLE_FILE:-}" ]]; then
+  SERVER_ARGS+=(--ple "$CUCKOO_PLE_FILE")
+fi
+if [[ "${CUCKOO_PLE_PIN_SCALES:-0}" == 1 ]]; then
+  SERVER_ARGS+=(--ple-pin-scales)
 fi
 if [[ "${CUCKOO_HOST_EMBED:-0}" == 1 ]]; then
   SERVER_ARGS+=(--host-embed)

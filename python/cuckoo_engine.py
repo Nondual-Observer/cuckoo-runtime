@@ -46,10 +46,11 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import struct
 import sys
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import wave
 
 # --------------------------------------------------------------------------- #
@@ -121,6 +122,15 @@ _FALLBACK_EOS_TOKENS: Tuple[str, ...] = (
     "<|endoftext|>",
     "<|eot_id|>",
     "</s>",
+)
+
+_EMBEDDED_TOKENIZER_ASSET_KEYS: Tuple[str, ...] = (
+    "tokenizer_json",
+    "tokenizer.json",
+    "tokenizer",
+    "hf_tokenizer_json",
+    "qwen_tokenizer_json",
+    "bpe_tokenizer_json",
 )
 
 SPH_RUNTIME_BACKEND_AUTO = 0
@@ -208,6 +218,16 @@ SPH_V15_SESS_OPT_NONE = 0
 SPH_V15_SESS_OPT_PREFIX_CHECKPOINT = 1 << 0
 SPH_V15_SESS_OPT_VALID_MASK = SPH_V15_SESS_OPT_PREFIX_CHECKPOINT
 
+SPH_V13_TIER_FULL = 0
+SPH_V13_TIER_GPU_RAM = 1
+SPH_V13_TIER_GPU_RAM_SSD = 2
+
+_MOE_TIER_ID_NAMES: Dict[int, str] = {
+    SPH_V13_TIER_FULL: "full",
+    SPH_V13_TIER_GPU_RAM: "gpu_ram",
+    SPH_V13_TIER_GPU_RAM_SSD: "ssd",
+}
+
 _KV_CODEC_ID_NAMES: Dict[int, str] = {
     SPH_V12C_KV_CODEC_FP32: "fp32",
     SPH_V12C_KV_CODEC_FP16: "fp16",
@@ -257,6 +277,9 @@ _ABI_EXTRA_CONSTANTS: Dict[str, Dict[str, int]] = {
         "SPH_V14_ASR_OPT_TURBO_FP16": SPH_V14_ASR_OPT_TURBO_FP16,
         "SPH_V15_SESS_OPT_NONE": SPH_V15_SESS_OPT_NONE,
         "SPH_V15_SESS_OPT_PREFIX_CHECKPOINT": SPH_V15_SESS_OPT_PREFIX_CHECKPOINT,
+        "SPH_V13_TIER_FULL": SPH_V13_TIER_FULL,
+        "SPH_V13_TIER_GPU_RAM": SPH_V13_TIER_GPU_RAM,
+        "SPH_V13_TIER_GPU_RAM_SSD": SPH_V13_TIER_GPU_RAM_SSD,
     },
     "sph_gpu.h": {
         "SPH_GPU_BACKEND_MASK_NONE": SPH_GPU_BACKEND_MASK_NONE,
@@ -671,6 +694,38 @@ class SphMoeStreamOptionsV13(ctypes.Structure):
     ]
 
 
+class SphMoeStreamTelemetryV13(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("version", ctypes.c_uint32),
+        ("moe_active", ctypes.c_uint32),
+        ("active_tier", ctypes.c_uint32),
+        ("downgraded", ctypes.c_uint32),
+        ("direct_io_active", ctypes.c_uint32),
+        ("zero_bounce_vram_active", ctypes.c_uint32),
+        ("prefetch_mode", ctypes.c_uint32),
+        ("io_worker_threads", ctypes.c_uint32),
+        ("prefetch_ring_depth", ctypes.c_uint32),
+        ("num_moe_layers", ctypes.c_uint32),
+        ("num_experts", ctypes.c_uint32),
+        ("top_k", ctypes.c_uint32),
+        ("vram_capsule_slots", ctypes.c_uint32),
+        ("ram_capsule_slots", ctypes.c_uint32),
+        ("resident_capsule_slots", ctypes.c_uint32),
+        ("capsule_bytes", ctypes.c_uint64),
+        ("vram_capsule_pool_bytes", ctypes.c_uint64),
+        ("ram_capsule_pool_bytes", ctypes.c_uint64),
+        ("hot_core_vram_bytes", ctypes.c_uint64),
+        ("cache_hits", ctypes.c_uint64),
+        ("cache_misses", ctypes.c_uint64),
+        ("prefetch_issued", ctypes.c_uint64),
+        ("prefetch_hits", ctypes.c_uint64),
+        ("prefetch_stalls", ctypes.c_uint64),
+        ("disk_reads", ctypes.c_uint64),
+        ("bytes_read_from_disk", ctypes.c_uint64),
+    ]
+
+
 class SphAsrModelInfoV14(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -804,6 +859,7 @@ def _verify_abi_struct_sizes() -> None:
         ("SphSessionConfigV15", ctypes.sizeof(SphSessionConfigV15), 48),
         ("SphPrefixCheckpointInfoV15", ctypes.sizeof(SphPrefixCheckpointInfoV15), 40),
         ("SphMoeStreamOptionsV13", ctypes.sizeof(SphMoeStreamOptionsV13), 64),
+        ("SphMoeStreamTelemetryV13", ctypes.sizeof(SphMoeStreamTelemetryV13), 152),
         ("SphAsrModelInfoV14", ctypes.sizeof(SphAsrModelInfoV14), 96),
         ("SphAsrDecodeOptionsV14", ctypes.sizeof(SphAsrDecodeOptionsV14), 48),
         ("SphAsrBatchOptionsV14", ctypes.sizeof(SphAsrBatchOptionsV14), 72),
@@ -1098,7 +1154,11 @@ def ensure_runtime_library(
 
     url = f"{_RUNTIME_RELEASE_BASE}/{version}/{asset_name}"
     target_dir.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="cuckoo_dl_") as tmp_s:
+    # Stage download and unpack on the SAME filesystem as target_dir so os.replace is atomic
+    # across concurrent workers even when /tmp and ~/.cache live on separate mounts.
+    with tempfile.TemporaryDirectory(
+        prefix=f".{key}.dl.", dir=str(target_dir.parent)
+    ) as tmp_s:
         tmp = Path(tmp_s)
         arc = tmp / asset_name
         urllib.request.urlretrieve(url, arc)
@@ -1113,17 +1173,49 @@ def ensure_runtime_library(
             )
         stage = tmp / "unpack"
         stage.mkdir(parents=True, exist_ok=True)
+        stage_real = os.path.realpath(stage)
         if asset_name.endswith(".zip"):
             with zipfile.ZipFile(arc) as zf:
+                for zinfo in zf.infolist():
+                    dest = os.path.realpath(os.path.join(stage_real, zinfo.filename))
+                    if dest != stage_real and not dest.startswith(stage_real + os.sep):
+                        raise RuntimeError(f"Unsafe path in archive {asset_name}: {zinfo.filename!r}")
                 zf.extractall(stage)
         else:
             with tarfile.open(arc, "r:gz") as tf:
-                tf.extractall(stage)
+                if hasattr(tarfile, "data_filter"):
+                    tf.extractall(stage, filter="data")
+                else:
+                    for member in tf.getmembers():
+                        dest = os.path.realpath(os.path.join(stage_real, member.name))
+                        if dest != stage_real and not dest.startswith(stage_real + os.sep):
+                            raise RuntimeError(
+                                f"Unsafe path in archive {asset_name}: {member.name!r}"
+                            )
+                    tf.extractall(stage)
         entries = [p for p in stage.iterdir() if p.is_dir()]
         src_root = entries[0] if len(entries) == 1 else stage
+        if _find_in(src_root) is None:
+            raise RuntimeError(f"Downloaded archive {asset_name} did not contain any of {lib_names}")
+
+        existing_race = _find_in(target_dir)
+        if existing_race is not None:
+            return str(existing_race)
         if target_dir.exists():
-            shutil.rmtree(target_dir)
-        shutil.move(str(src_root), str(target_dir))
+            # Incomplete stale directory; move aside on same FS before atomic publish.
+            stale = tmp / "stale_prev"
+            try:
+                os.replace(str(target_dir), str(stale))
+            except FileNotFoundError:
+                pass
+        try:
+            os.replace(str(src_root), str(target_dir))
+        except OSError:
+            existing_race = _find_in(target_dir)
+            if existing_race is not None:
+                return str(existing_race)
+            shutil.rmtree(target_dir, ignore_errors=True)
+            shutil.move(str(src_root), str(target_dir))
 
     found = _find_in(target_dir)
     if found is None:
@@ -1171,6 +1263,15 @@ def load_library(lib_path: Optional[Union[str, os.PathLike[str]]] = None) -> cty
     lib.sph_state_slot_info_init.restype = None
     lib.sph_moe_stream_options_v13_init.argtypes = [ctypes.POINTER(SphMoeStreamOptionsV13)]
     lib.sph_moe_stream_options_v13_init.restype = None
+    if hasattr(lib, "sph_moe_stream_telemetry_v13_init"):
+        lib.sph_moe_stream_telemetry_v13_init.argtypes = [ctypes.POINTER(SphMoeStreamTelemetryV13)]
+        lib.sph_moe_stream_telemetry_v13_init.restype = None
+    if hasattr(lib, "sph_runtime_get_moe_telemetry_v13"):
+        lib.sph_runtime_get_moe_telemetry_v13.argtypes = [
+            c_vp,
+            ctypes.POINTER(SphMoeStreamTelemetryV13),
+        ]
+        lib.sph_runtime_get_moe_telemetry_v13.restype = ctypes.c_int32
     if hasattr(lib, "sph_session_config_v15_init"):
         lib.sph_session_config_v15_init.argtypes = [ctypes.POINTER(SphSessionConfigV15)]
         lib.sph_session_config_v15_init.restype = None
@@ -1589,6 +1690,20 @@ class AsrResult:
     token_topk_logprobs: List[List[float]] = field(default_factory=list)
 
 
+def _is_ple_companion_filename(rel_path: str) -> bool:
+    name = posixpath.basename(rel_path).lower()
+    if name.endswith(".sph_ple"):
+        return True
+    return name.endswith(".sph") and ("-ple-" in name or "_ple_" in name or "-ple." in name or "_ple." in name)
+
+
+def _is_mtp_companion_filename(rel_path: str) -> bool:
+    name = posixpath.basename(rel_path).lower()
+    if name.endswith(".sph_mtp"):
+        return True
+    return name.endswith(".sph") and ("-mtp-" in name or "_mtp_" in name or "-mtp." in name or "_mtp." in name or "mtp_" in name)
+
+
 class CuckooModel:
     """Manages an opened `.sph` model handle (LLM or ASR)."""
 
@@ -1597,22 +1712,50 @@ class CuckooModel:
         model_path: Union[str, os.PathLike[str]],
         lib_path: Optional[Union[str, os.PathLike[str]]] = None,
         tokenizer_path: Optional[Union[str, os.PathLike[str]]] = None,
+        *,
+        ple_path: Optional[Union[str, os.PathLike[str]]] = None,
+        mtp_path: Optional[Union[str, os.PathLike[str]]] = None,
+        ple_pin_scales: Optional[bool] = None,
     ):
         self._lib = load_library(lib_path)
-        self._path = str(model_path)
-        self._tokenizer_path = str(tokenizer_path) if tokenizer_path is not None else None
+        # Preserve logical path without dereferencing leaf symlinks so Hugging Face Hub
+        # snapshot symlinks (`snapshots/<rev>/e8_d36/*.sph`) keep sibling PLE/MTP discovery.
+        self._path = os.path.abspath(os.fspath(model_path))
+        self._tokenizer_path = (
+            os.path.abspath(os.fspath(tokenizer_path)) if tokenizer_path is not None else None
+        )
+        self._ple_pin_scales = ple_pin_scales
         self._handle = ctypes.c_void_p()
 
-        err = SphError()
-        self._lib.sph_error_init(ctypes.byref(err))
-        st = self._lib.sph_runtime_model_open(
-            self._path.encode("utf-8"),
-            None,
-            ctypes.byref(self._handle),
-            ctypes.byref(err),
-        )
-        if st != SPH_OK or not self._handle.value:
-            raise CuckooError("sph_runtime_model_open", st, err)
+        env_overrides: Dict[str, Optional[str]] = {}
+        if ple_path is not None:
+            env_overrides["SPH_PLE_PATH"] = os.path.abspath(os.fspath(ple_path))
+        if mtp_path is not None:
+            env_overrides["SPH_QWEN4_MTP_PATH"] = os.path.abspath(os.fspath(mtp_path))
+        if ple_pin_scales is not None:
+            env_overrides["SPH_PLE_PIN_SCALES"] = "1" if ple_pin_scales else "0"
+
+        prev_env: Dict[str, Optional[str]] = {k: os.environ.get(k) for k in env_overrides}
+        try:
+            for k, v in env_overrides.items():
+                if v is not None:
+                    os.environ[k] = v
+            err = SphError()
+            self._lib.sph_error_init(ctypes.byref(err))
+            st = self._lib.sph_runtime_model_open(
+                self._path.encode("utf-8"),
+                None,
+                ctypes.byref(self._handle),
+                ctypes.byref(err),
+            )
+            if st != SPH_OK or not self._handle.value:
+                raise CuckooError("sph_runtime_model_open", st, err)
+        finally:
+            for k, old_v in prev_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
 
         self._asr_info = SphAsrModelInfoV14()
         self._lib.sph_asr_model_info_v14_init(ctypes.byref(self._asr_info))
@@ -1628,26 +1771,31 @@ class CuckooModel:
         if self.is_asr:
             self._load_embedded_asr_vocab()
 
+    def _resolve_tokenizer_bytes(self) -> Optional[Tuple[bytes, str]]:
+        """Locate tokenizer JSON bytes from explicit path, embedded Section 7 asset, or sibling file."""
+        if self._tokenizer_path:
+            tp = Path(self._tokenizer_path)
+            if tp.is_file():
+                return tp.read_bytes(), str(tp)
+        for key in _EMBEDDED_TOKENIZER_ASSET_KEYS:
+            raw = self.get_asset_bytes(key)
+            if raw:
+                return raw, f"embedded:{key}"
+        logical_dir = Path(os.path.abspath(self._path)).parent
+        for cand_dir in (logical_dir, logical_dir.parent):
+            sib = cand_dir / "tokenizer.json"
+            if sib.is_file():
+                return sib.read_bytes(), str(sib)
+        return None
+
     @property
     def fallback_eos_ids(self) -> List[int]:
         """Fallback EOS IDs matching `cuckoo_llm` CLI when passport `eos_count == 0`."""
         if self._fallback_eos_ids is not None:
             return list(self._fallback_eos_ids)
         vlim = self.vocab_size
-        raw: Optional[bytes] = None
-        if self._tokenizer_path:
-            tp = Path(self._tokenizer_path)
-            if tp.is_file():
-                raw = tp.read_bytes()
-        if raw is None:
-            for key in ("tokenizer_json", "tokenizer.json", "qwen_tokenizer_json"):
-                raw = self.get_asset_bytes(key)
-                if raw:
-                    break
-        if raw is None:
-            sib = Path(self._path).resolve().parent / "tokenizer.json"
-            if sib.is_file():
-                raw = sib.read_bytes()
+        resolved = self._resolve_tokenizer_bytes()
+        raw = resolved[0] if resolved is not None else None
         self._fallback_eos_ids = (
             _extract_fallback_eos_from_tokenizer_bytes(raw, vlim) if raw else []
         )
@@ -1751,6 +1899,8 @@ class CuckooModel:
         penalty_window: Optional[Union[int, str]] = None,
         vram_budget_mb: int = 0,
         ram_budget_mb: int = 0,
+        moe_tier: Optional[str] = None,
+        ple_pin_scales: Optional[bool] = None,
         audio_dither: Optional[float] = None,
     ) -> "CuckooSession":
         if backend not in _BACKEND_MAP:
@@ -1985,11 +2135,35 @@ class CuckooModel:
 
         moe_ptr = None
         moe = SphMoeStreamOptionsV13()
-        if vram_budget_mb > 0 or ram_budget_mb > 0:
+        norm_moe_tier: Optional[str] = None
+        if moe_tier is not None:
+            norm_moe_tier = str(moe_tier).strip().lower()
+            if norm_moe_tier not in ("auto", "full", "gpu_ram", "ssd", "gpu_ram_ssd"):
+                raise ValueError(
+                    f"Unknown moe_tier '{moe_tier}' (expected auto|full|gpu_ram|ssd)"
+                )
+        if vram_budget_mb > 0 or ram_budget_mb > 0 or norm_moe_tier is not None:
             self._lib.sph_moe_stream_options_v13_init(ctypes.byref(moe))
             moe.vram_budget_bytes = vram_budget_mb * 1024 * 1024
             moe.ram_budget_bytes = ram_budget_mb * 1024 * 1024
+            if norm_moe_tier == "auto":
+                moe.requested_tier = SPH_V13_TIER_FULL
+                moe.auto_downgrade = 1
+            elif norm_moe_tier == "full":
+                moe.requested_tier = SPH_V13_TIER_FULL
+                moe.auto_downgrade = 0
+            elif norm_moe_tier == "gpu_ram":
+                moe.requested_tier = SPH_V13_TIER_GPU_RAM
+                moe.auto_downgrade = 0
+            elif norm_moe_tier in ("ssd", "gpu_ram_ssd"):
+                moe.requested_tier = SPH_V13_TIER_GPU_RAM_SSD
+                moe.auto_downgrade = 0
             moe_ptr = ctypes.byref(moe)
+
+        eff_pin = ple_pin_scales if ple_pin_scales is not None else self._ple_pin_scales
+        prev_pin_env = os.environ.get("SPH_PLE_PIN_SCALES") if eff_pin is not None else None
+        if eff_pin is not None:
+            os.environ["SPH_PLE_PIN_SCALES"] = "1" if eff_pin else "0"
 
         want_mtp = eff_mtp != "off"
         want_sphota = eff_sphota != "off"
@@ -2039,50 +2213,57 @@ class CuckooModel:
                 )
             )
 
-        if try_spec:
-            vsz = self.vocab_size
-            if will_use_gpu:
-                # Both CUDA and Metal default to K=1 out of the box; explicit draft_len overrides.
-                def_gpu_k = 1
-                d_len = int(draft_len) if draft_len is not None else def_gpu_k
-                d_voc = int(draft_vocab) if draft_vocab is not None else min(24576, vsz)
-                vcap = vsz if d_voc == 0 else d_voc
-                d_fvoc = int(draft_fast_vocab) if draft_fast_vocab is not None else min(12288, vcap)
+        try:
+            if try_spec:
+                vsz = self.vocab_size
+                if will_use_gpu:
+                    # Both CUDA and Metal default to K=1 out of the box; explicit draft_len overrides.
+                    def_gpu_k = 1
+                    d_len = int(draft_len) if draft_len is not None else def_gpu_k
+                    d_voc = int(draft_vocab) if draft_vocab is not None else min(24576, vsz)
+                    vcap = vsz if d_voc == 0 else d_voc
+                    d_fvoc = int(draft_fast_vocab) if draft_fast_vocab is not None else min(12288, vcap)
+                else:
+                    d_len = int(draft_len) if draft_len is not None else 2
+                    d_voc = int(draft_vocab) if draft_vocab is not None else min(24576, vsz)
+                    vcap = vsz if d_voc == 0 else d_voc
+                    d_fvoc = int(draft_fast_vocab) if draft_fast_vocab is not None else min(12288, vcap)
+                if adaptive_draft:
+                    s_flags |= SPH_SPEC_OPT_V12B_ADAPTIVE_DRAFT
+                if mtp_greedy_draft:
+                    s_flags |= SPH_SPEC_OPT_V12B_MTP_GREEDY_DRAFT
+
+                spec_opts.mtp_enabled = 1 if want_mtp else 0
+                spec_opts.sphota_enabled = 1 if want_sphota else 0
+                spec_opts.max_draft_len = max(1, min(SPH_SPEC_MAX_DRAFT_LEN, d_len))
+                spec_opts.mtp_draft_vocab_limit = d_voc
+                spec_opts.mtp_draft_vocab_fast_limit = d_fvoc
+                spec_opts.spec_flags = s_flags
+
+                st = _create_sess_call(ctypes.byref(spec_opts))
+                used_spec_opts = st == SPH_OK
+                if st == SPH_ERR_UNSUPPORTED_FEATURE:
+                    if eff_mtp == "auto" and want_sphota:
+                        spec_opts.mtp_enabled = 0
+                        self._lib.sph_error_init(ctypes.byref(err))
+                        st = _create_sess_call(ctypes.byref(spec_opts))
+                        used_spec_opts = st == SPH_OK
+                    if (
+                        st == SPH_ERR_UNSUPPORTED_FEATURE
+                        and eff_mtp != "on"
+                        and eff_sphota != "on"
+                    ):
+                        self._lib.sph_error_init(ctypes.byref(err))
+                        st = _create_sess_call(None)
+                        used_spec_opts = False
             else:
-                d_len = int(draft_len) if draft_len is not None else 2
-                d_voc = int(draft_vocab) if draft_vocab is not None else min(24576, vsz)
-                vcap = vsz if d_voc == 0 else d_voc
-                d_fvoc = int(draft_fast_vocab) if draft_fast_vocab is not None else min(12288, vcap)
-            if adaptive_draft:
-                s_flags |= SPH_SPEC_OPT_V12B_ADAPTIVE_DRAFT
-            if mtp_greedy_draft:
-                s_flags |= SPH_SPEC_OPT_V12B_MTP_GREEDY_DRAFT
-
-            spec_opts.mtp_enabled = 1 if want_mtp else 0
-            spec_opts.sphota_enabled = 1 if want_sphota else 0
-            spec_opts.max_draft_len = max(1, min(SPH_SPEC_MAX_DRAFT_LEN, d_len))
-            spec_opts.mtp_draft_vocab_limit = d_voc
-            spec_opts.mtp_draft_vocab_fast_limit = d_fvoc
-            spec_opts.spec_flags = s_flags
-
-            st = _create_sess_call(ctypes.byref(spec_opts))
-            used_spec_opts = st == SPH_OK
-            if st == SPH_ERR_UNSUPPORTED_FEATURE:
-                if eff_mtp == "auto" and want_sphota:
-                    spec_opts.mtp_enabled = 0
-                    self._lib.sph_error_init(ctypes.byref(err))
-                    st = _create_sess_call(ctypes.byref(spec_opts))
-                    used_spec_opts = st == SPH_OK
-                if (
-                    st == SPH_ERR_UNSUPPORTED_FEATURE
-                    and eff_mtp != "on"
-                    and eff_sphota != "on"
-                ):
-                    self._lib.sph_error_init(ctypes.byref(err))
-                    st = _create_sess_call(None)
-                    used_spec_opts = False
-        else:
-            st = _create_sess_call(None)
+                st = _create_sess_call(None)
+        finally:
+            if eff_pin is not None:
+                if prev_pin_env is None:
+                    os.environ.pop("SPH_PLE_PIN_SCALES", None)
+                else:
+                    os.environ["SPH_PLE_PIN_SCALES"] = prev_pin_env
 
         if st != SPH_OK or not sess_handle.value:
             raise CuckooError(
@@ -2138,6 +2319,8 @@ class CuckooModel:
         cache_dir: Optional[Union[str, os.PathLike[str]]] = None,
         auto_download_runtime: bool = True,
         gpu: str = "auto",
+        download_mtp: bool = True,
+        ple_pin_scales: Optional[bool] = None,
     ) -> "CuckooModel":
         """Load a `.sph` model directly from Hugging Face Hub with a single config.json fetch."""
         try:
@@ -2161,17 +2344,22 @@ class CuckooModel:
         if "config.json" in repo_files:
             cfg_path = Path(hf_hub_download(filename="config.json", **dl_kwargs))
             try:
-                cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                parsed_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(parsed_cfg, dict):
+                    cfg_data = parsed_cfg
             except (OSError, ValueError):
                 cfg_data = {}
 
         if filename is not None:
             sph_rel = filename
         else:
+            model_sub = cfg_data.get("model")
+            model_sub_file = model_sub.get("file") if isinstance(model_sub, dict) else None
             cfg_hint = (
                 cfg_data.get("sph_file")
                 or cfg_data.get("weight_file")
                 or cfg_data.get("weights")
+                or model_sub_file
             )
             if isinstance(cfg_hint, str) and cfg_hint in repo_files:
                 sph_rel = cfg_hint
@@ -2184,17 +2372,58 @@ class CuckooModel:
                 primary = [
                     f
                     for f in sph_cands
-                    if "mtp" not in f.lower()
-                    and "ple" not in f.lower()
+                    if not _is_mtp_companion_filename(f)
+                    and not _is_ple_companion_filename(f)
                     and ("nano" not in f.lower() or "nano" in repo_id.lower())
                 ]
                 e8_pref = [f for f in (primary or sph_cands) if "e8" in f.lower()]
                 sph_rel = (e8_pref or primary or sph_cands)[0]
 
+        sph_dir = posixpath.dirname(sph_rel)
+        companions: List[str] = []
+        seen_comp = {sph_rel}
+
+        def _consider_companion(cand: object, *, respect_dir: bool) -> None:
+            if not isinstance(cand, str) or cand not in repo_files or cand in seen_comp:
+                return
+            if respect_dir and posixpath.dirname(cand) != sph_dir:
+                return
+            if _is_mtp_companion_filename(cand) and not download_mtp:
+                return
+            seen_comp.add(cand)
+            companions.append(cand)
+
+        raw_comp_list = cfg_data.get("companion_files")
+        if isinstance(raw_comp_list, list):
+            for item in raw_comp_list:
+                _consider_companion(item, respect_dir=(filename is not None))
+        _consider_companion(cfg_data.get("ple_file"), respect_dir=(filename is not None))
+        if download_mtp:
+            _consider_companion(cfg_data.get("mtp_file"), respect_dir=(filename is not None))
+
+        for rf in sorted(repo_files):
+            if posixpath.dirname(rf) != sph_dir or rf in seen_comp:
+                continue
+            if _is_ple_companion_filename(rf) or (download_mtp and _is_mtp_companion_filename(rf)):
+                seen_comp.add(rf)
+                companions.append(rf)
+
         local_sph = hf_hub_download(filename=sph_rel, **dl_kwargs)
+        for comp_rel in companions:
+            hf_hub_download(filename=comp_rel, **dl_kwargs)
+
         local_tok: Optional[str] = None
-        if "tokenizer.json" in repo_files:
-            local_tok = hf_hub_download(filename="tokenizer.json", **dl_kwargs)
+        tok_candidates: List[str] = []
+        cfg_tok = cfg_data.get("tokenizer_file")
+        if isinstance(cfg_tok, str):
+            tok_candidates.append(cfg_tok)
+        if sph_dir:
+            tok_candidates.append(f"{sph_dir}/tokenizer.json")
+        tok_candidates.append("tokenizer.json")
+        for t_cand in tok_candidates:
+            if t_cand in repo_files:
+                local_tok = hf_hub_download(filename=t_cand, **dl_kwargs)
+                break
 
         resolved_lib = (
             str(lib_path)
@@ -2205,7 +2434,12 @@ class CuckooModel:
                 else None
             )
         )
-        return cls(local_sph, lib_path=resolved_lib, tokenizer_path=local_tok)
+        return cls(
+            local_sph,
+            lib_path=resolved_lib,
+            tokenizer_path=local_tok,
+            ple_pin_scales=ple_pin_scales,
+        )
 
     def transcribe(
         self,
@@ -2224,44 +2458,86 @@ class CuckooModel:
         prompt: str,
         *,
         max_tokens: int = 256,
+        max_seq: Optional[int] = None,
         backend: str = "auto",
         kv_codec: str = "fp16",
+        moe_tier: Optional[str] = None,
+        mtp: Optional[str] = None,
         greedy: bool = False,
         temperature: Optional[float] = None,
+        top_p: Optional[float] = None,
+        top_k: Optional[int] = None,
+        presence_penalty: Optional[float] = None,
+        repeat_penalty: Optional[float] = None,
+        seed: int = 42,
         threads: int = 0,
     ) -> str:
         """Generate text from a prompt using an opened LLM `.sph` model."""
-        tok_path = self._tokenizer_path
-        if not tok_path or not Path(tok_path).is_file():
-            sib = Path(self._path).resolve().parent / "tokenizer.json"
-            if sib.is_file():
-                tok_path = str(sib)
-        if not tok_path or not Path(tok_path).is_file():
+        if int(max_tokens) <= 0:
+            return ""
+        resolved_tok = self._resolve_tokenizer_bytes()
+        if resolved_tok is None:
             raise FileNotFoundError(
-                "tokenizer.json not found for this LLM model. "
+                "tokenizer.json not found for this LLM model (neither on disk nor embedded in .sph). "
                 "Pass tokenizer_path=... when opening CuckooModel."
             )
+        tok_bytes, _ = resolved_tok
+        tok_hf = None
+        tok_py = None
         try:
             from tokenizers import Tokenizer as _HfTokenizer  # type: ignore
-        except ImportError as exc:
-            raise ImportError(
-                "The 'tokenizers' package is required for CuckooModel.generate(). "
-                "Install it with: pip install 'cuckoo-engine[llm] @ git+https://github.com/Nondual-Observer/cuckoo-runtime.git'"
-            ) from exc
 
-        tok = _HfTokenizer.from_file(tok_path)
-        if not hasattr(tok, "encode") and hasattr(tok, "compile"):
-            tok = tok.compile()
-        prompt_ids = tok.encode(prompt).ids
+            tok_hf = _HfTokenizer.from_str(tok_bytes.decode("utf-8"))
+            if not hasattr(tok_hf, "encode") and hasattr(tok_hf, "compile"):
+                tok_hf = tok_hf.compile()
+        except ImportError as exc:
+            try:
+                here = str(Path(__file__).resolve().parent)
+                if here not in sys.path:
+                    sys.path.insert(0, here)
+                from serve_cuckoo import _StdlibBpeTokenizer as _FallbackBpe  # type: ignore
+
+                tok_py = _FallbackBpe(tok_bytes)
+            except Exception:
+                raise ImportError(
+                    "The 'tokenizers' package is required for CuckooModel.generate(). "
+                    "Install it with: pip install 'cuckoo-engine[llm] @ git+https://github.com/Nondual-Observer/cuckoo-runtime.git'"
+                ) from exc
+
+        if tok_hf is not None:
+            prompt_ids = list(tok_hf.encode(prompt).ids)
+        else:
+            prompt_ids = list(tok_py.encode(prompt))  # type: ignore[union-attr]
+        if not prompt_ids:
+            raise ValueError("prompt encoded to 0 tokens")
+
+        eff_max_seq = (
+            int(max_seq)
+            if (max_seq is not None and int(max_seq) > 0)
+            else max(64, len(prompt_ids) + int(max_tokens) + 16)
+        )
         with self.create_session(
             backend=backend,
+            max_seq=eff_max_seq,
             kv_codec=kv_codec,
+            moe_tier=moe_tier,
+            mtp=mtp,
             greedy=greedy,
             temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            presence_penalty=presence_penalty,
+            repeat_penalty=repeat_penalty,
+            seed=seed,
             threads=threads,
         ) as sess:
-            out_ids = sess.generate_ids(prompt_ids, max_tokens=max_tokens)
-        return tok.decode(out_ids, skip_special_tokens=True)
+            out_ids = sess.generate_ids(prompt_ids, max_tokens=int(max_tokens))
+        if tok_hf is not None:
+            return str(tok_hf.decode(out_ids, skip_special_tokens=True))
+        eos_skip = set(self.fallback_eos_ids)
+        for i in range(min(int(self.passport.eos_count), SPH_PASSPORT_MAX_EOS_IDS)):
+            eos_skip.add(int(self.passport.eos_ids[i]))
+        return str(tok_py.decode([tid for tid in out_ids if tid not in eos_skip]))  # type: ignore[union-attr]
 
     def close(self) -> None:
         if getattr(self, "_handle", None) and self._handle.value:
@@ -2395,6 +2671,7 @@ class CuckooSession:
         gpu = self.gpu_residency
         sp = self.spec_stats
         cp = self.checkpoint_info
+        moe = self.moe_telemetry
         slots = self.slot_infos()
 
         by_kind: Dict[str, int] = {}
@@ -2408,21 +2685,38 @@ class CuckooSession:
         scratch_vram = int(gpu.vram_scratch_bytes)
         spec_vram = int(sp.spec_vram_bytes)
         cp_vram = int(cp.checkpoint_vram_bytes)
+        moe_active = bool(moe.moe_active)
+        moe_vram_pool = int(moe.vram_capsule_pool_bytes) if moe_active else 0
+        moe_ram_pool = int(moe.ram_capsule_pool_bytes) if moe_active else 0
+        moe_tier_name = (
+            _MOE_TIER_ID_NAMES.get(int(moe.active_tier), str(int(moe.active_tier)))
+            if moe_active
+            else "none"
+        )
         host_embed_on = bool(self._eff_gpu_flags & SPH_GPU_OPT_V12_HOST_EMBED_TABLE)
 
-        # If CPU-only session, report host weights + allocated KV/state
-        total_vram_bytes = w_vram + state_vram + scratch_vram + spec_vram + cp_vram
+        # Note: `partition_gpu_residency_vram_v3` already folds `moe_vram_pool` into `w_vram`
+        # (`w_vram == core_weights + moe_vram_pool`); only add any unpartitioned remainder if w_vram < moe_vram_pool.
+        extra_moe_vram = max(0, moe_vram_pool - w_vram) if moe_vram_pool > 0 else 0
+        total_vram_bytes = w_vram + extra_moe_vram + state_vram + scratch_vram + spec_vram + cp_vram
         overhead_bytes = int(max(0.0, float(runtime_overhead_gb)) * 1e9)
         min_vram_bytes = total_vram_bytes + overhead_bytes
-        # Unified memory also includes host-resident embedding table & CPU fallback/checkpoint buffers
-        host_embed_est = max(0, file_bytes - w_vram) if (host_embed_on and w_vram > 0) else 0
-        min_unified_bytes = (
-            min_vram_bytes
-            + host_embed_est
+        # Host RAM / Unified memory includes host-resident embedding table, CPU fallback/checkpoint buffers,
+        # and pinned host-RAM MoE expert capsule pool (`gpu_ram` tier on 12-16 GB GPUs or CPU sessions).
+        host_embed_est = (
+            max(0, file_bytes - w_vram)
+            if (host_embed_on and w_vram > 0 and not moe_active)
+            else 0
+        )
+        host_ram_bytes = (
+            host_embed_est
             + int(gpu.cpu_fallback_bytes)
             + int(cp.checkpoint_host_bytes)
             + int(sp.spec_state_bytes)
+            + moe_ram_pool
+            + (int(pol.kv_bytes_allocated) if int(gpu.residency_tier) == SPH_GPU_RESIDENCY_CPU_ONLY else 0)
         )
+        min_unified_bytes = min_vram_bytes + host_ram_bytes
 
         kv_comp = int(p12.kv_bytes_compressed) if int(p12.kv_bytes_compressed) > 0 else int(pol.kv_bytes_allocated)
         kv_fp32 = int(p12.kv_bytes_fp32_baseline)
@@ -2439,6 +2733,16 @@ class CuckooSession:
             "total_layers": int(gpu.total_layers),
             "unified_memory": bool(gpu.unified_memory),
             "host_embed": host_embed_on,
+            "moe_active": moe_active,
+            "moe_tier": moe_tier_name,
+            "moe_downgraded": bool(moe.downgraded) if moe_active else False,
+            "moe_vram_capsule_slots": int(moe.vram_capsule_slots) if moe_active else 0,
+            "moe_ram_capsule_slots": int(moe.ram_capsule_slots) if moe_active else 0,
+            "moe_vram_capsule_pool_bytes": moe_vram_pool,
+            "moe_ram_capsule_pool_bytes": moe_ram_pool,
+            "moe_vram_capsule_pool_gb": round(moe_vram_pool / 1e9, 3),
+            "moe_ram_capsule_pool_gb": round(moe_ram_pool / 1e9, 3),
+            "host_ram_required_gb": round(host_ram_bytes / 1e9, 2),
             "mtp_active": bool(sp.mtp_active),
             "sphota_active": bool(sp.sphota_active),
             "prefix_checkpoint_enabled": bool(cp.checkpoint_enabled),
@@ -2493,6 +2797,16 @@ class CuckooSession:
         tel = SphRuntimePerfTelemetryV11()
         self._lib.sph_runtime_perf_telemetry_v11_init(ctypes.byref(tel))
         self._lib.sph_runtime_get_perf_telemetry_v11(self._handle, ctypes.byref(tel))
+        return tel
+
+    @property
+    def moe_telemetry(self) -> SphMoeStreamTelemetryV13:
+        tel = SphMoeStreamTelemetryV13()
+        if hasattr(self._lib, "sph_moe_stream_telemetry_v13_init") and hasattr(
+            self._lib, "sph_runtime_get_moe_telemetry_v13"
+        ):
+            self._lib.sph_moe_stream_telemetry_v13_init(ctypes.byref(tel))
+            self._lib.sph_runtime_get_moe_telemetry_v13(self._handle, ctypes.byref(tel))
         return tel
 
     def _is_gpu_session(self) -> bool:
@@ -2603,6 +2917,19 @@ class CuckooSession:
                     "max_seq": int(pol.max_seq),
                 }
             )
+            moe = self.moe_telemetry
+            if bool(moe.moe_active):
+                base.update(
+                    {
+                        "moe_active": True,
+                        "moe_tier": _MOE_TIER_ID_NAMES.get(
+                            int(moe.active_tier), str(int(moe.active_tier))
+                        ),
+                        "moe_downgraded": bool(moe.downgraded),
+                        "moe_vram_capsule_slots": int(moe.vram_capsule_slots),
+                        "moe_ram_capsule_slots": int(moe.ram_capsule_slots),
+                    }
+                )
         return base
 
     def reset(self) -> None:
